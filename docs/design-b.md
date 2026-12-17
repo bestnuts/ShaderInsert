@@ -80,7 +80,9 @@
      `RENDERPEARL_DEPTH_IS_ZERO_TO_ONE`, `RENDERPEARL_EXPLICIT_DEPTH_INVARIANCE`, `RENDERPEARL_INSTANCE_INDEX_INCLUDES_BASE_INSTANCE`를
      넣는다(`PipelineMacros`). 전처리기는 Iris가 번들한 jcpp 1.4.14를 같은 버전으로 `compileOnly` 참조해서 쓴다.
      jcpp는 `#version`, `#extension`을 모르므로 Iris처럼 전처리 전에 다른 줄로 숨겼다가 되돌린다.
-  3. **파싱**: Iris가 번들한 glsl-transformer(3.0.0-pre3)로 AST를 만든다.
+  3. **파싱과 비교** (`EffectExtractor`, 구현됨): Iris가 번들한 glsl-transformer 3.0.0-pre3로 AST를 만든다.
+     jcpp처럼 같은 버전을 `compileOnly`로 참조한다(Maven Central 배포본과 클래스가 같고 `fabric.mod.json`만 다르다).
+     규칙은 3.2.2에 정리한다.
 - 효과 IR의 hook 종류:
 
 | Hook | 의미 | 셰이더팩 쪽 주입 방식 |
@@ -112,8 +114,29 @@ ModelEngine 아바타 렌더링. include를 펼치면 바닐라 199/409줄이 59
 | `layout(location = 8~11)` varying 4개 (`texCoord1`, `flat int limbPart`, `flat vec3 portraitColor`, `ownRig`) | `VS_VARYING` (location 제거) |
 | 팔다리 번호와 슬림 판정(`texelFetch(Sampler0, ...)`)으로 `uv`를 다시 계산한 뒤 `texture(Sampler0, uv)` | `FS_UV` |
 | `rigHidden(ownRig)`이면 discard | `FS_DISCARD` |
-| `ProjMat[2][3] == 0.0`(직교 투영, GUI) 조건의 초상 렌더링과 색 덮어쓰기 후 return | GUI 전용. Iris 월드 패스에서는 조건이 거짓이므로 주입 대상에서 뺀다 |
+| `ProjMat[2][3] == 0.0`(직교 투영, GUI) 조건의 초상 렌더링과 색 덮어쓰기 후 return | GUI 전용. Iris 월드 패스에서는 조건이 거짓이므로 주입 대상에서 뺀다(VS는 분기 본문을 비우고, FS의 return 분기는 미분류로 버린다) |
 | VS의 `textureSize(Sampler0, 0)` | VS 단계 sampler 필요 |
+
+#### 3.2.2 추출 규칙 (`EffectExtractor`)
+- 입력은 같은 define으로 전처리한 리소스팩 vsh/fsh와 바닐라 vsh/fsh 한 쌍씩이다. 결과(`ProgramEffects`)는 바닐라 심볼 이름 그대로인
+  GLSL 조각이고, 셰이더팩 이름으로 바꾸는 일은 SymbolMapper가 한다.
+- **GUI 분기 제거**: 조건에 `ProjMat[2][3] == 0.0`이 AND로 들어간 `if`는 정사영 투영(GUI) 전용이다. Iris 월드 패스는 원근 투영이므로
+  비교 전에 그 분기 본문을 비운다. 등각 투영처럼 월드를 정사영으로 그리는 모드와는 맞지 않을 수 있다.
+- **전역 선언**: 함수(이름과 매개변수 타입), 변수(이름), 구조체, uniform 블록 단위로 비교한다. 바닐라에 있는 선언이 바뀌었으면 미분류로 남긴다.
+  효과 코드가 실제로 부르는 함수, 상수, 구조체만 따라가서 옮긴다(바닐라에 있던 함수도 셰이더팩에는 없으므로 함께 옮긴다).
+- **`main()` 문장 짝짓기**: 문장을 토큰열로 정규화해서(실수 리터럴은 값으로, `1.0`과 `1.0f`가 같다) 똑같으면 바닐라 코드로 본다.
+  남은 바닐라 문장은 입력 이름만 다른 리소스팩 문장과 짝짓는다. 버텍스는 정점 입력, 프래그먼트는 varying 입력만 바뀔 수 있고,
+  한 입력은 한 이름으로만 바뀌어야 한다. 짝이 없는 바닐라 문장은 미분류다.
+- **hook 판정**:
+  - 버텍스 입력 치환은 `VS_INPUT`이다(예: `vec4(Position, 1.0)` → `vec4(pos, 1.0f)`).
+  - 프래그먼트에서 치환된 이름이 `texture(Sampler0, X)`의 좌표 인자로만 쓰였으면 `FS_UV`다. 다른 프래그먼트 치환은 미분류다.
+  - 새 문장 중 `if (조건) discard;` 꼴은 `FS_DISCARD`다.
+  - `return`이 든 새 문장, 출력(`fragColor` 등)에 쓰는 새 문장은 디퍼드 셰이더팩으로 옮길 수 없어 미분류로 버린다.
+- **필요한 코드만 남기기**: hook이 읽는 값에서 거꾸로 따라가며(backward slice) 그 값을 정의하는 문장만 남긴다.
+  사용자 함수의 `out`/`inout` 자리에 넘긴 변수는 그 호출에서 바뀐다고 본다. 프래그먼트 효과 코드가 읽는 varying은
+  location으로 버텍스 out과 짝짓고(이름이 달라도 된다), 버텍스 쪽에서도 그 varying을 쓰는 문장까지 따라간다.
+  바닐라 varying(예: `texCoord0`)도 효과 코드가 읽으면 함께 넘긴다.
+- 어느 hook에도 쓰이지 않는 새 문장은 미분류(`unclassified`)로, 쓰이지 않는 varying 쓰기와 GUI 분기는 버림(`dropped`)으로 기록한다.
 
 ### 3.3 SymbolMapper (바닐라 → Iris/셰이더팩)
 - UBO 멤버와 입력 매핑 표 예시:

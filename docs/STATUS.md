@@ -1,6 +1,6 @@
 # 현재 상태와 인수인계
 
-기준일: 2026-12-17. 대상: Minecraft 26.4, Fabric Loader 0.20.1, Iris 1.12.4+mc26.4, Sodium 0.9.4.
+기준일: 2026-12-18. 대상: Minecraft 26.4, Fabric Loader 0.20.1, Iris 1.12.4+mc26.4, Sodium 0.9.4.
 
 ## 상태를 읽는 기준
 
@@ -11,7 +11,7 @@
 
 ## 자동 검증 기준선
 
-- 2026-12-17: `gradlew build` 통과. 단위 테스트 `IncludeExpanderTest` 5개, `ShaderPreprocessorTest` 3개 통과(JUnit 5, 게임 클래스 없이 실행).
+- 2026-12-18: `gradlew build` 통과. 단위 테스트 `IncludeExpanderTest` 5개, `ShaderPreprocessorTest` 3개, `EffectExtractorTest` 5개 통과(JUnit 5, 게임 클래스 없이 실행).
 - 2026-12-17 인게임 1차 실행(HyperFarm 런처, Vulkan, BSL v10.1.9): mixin 적용, 크래시 없음.
   첫 드로우 시점에 변형을 만들다가 Iris가 `world attachments were sealed before shader discovery finished`로
   등록을 거부해서, 변형은 만들어지지 않고 Iris 원본으로 대체됐습니다. 대체 경로 자체는 설계대로 동작했습니다.
@@ -50,6 +50,12 @@
   cutout(`ALPHA_CUTOUT=0.1`, `PER_FACE_LIGHTING`)과 translucent 조합으로 전처리했습니다. 팩과 바닐라 모두 오류 없이 끝났고,
   `#version`과 `#extension`이 보존되며 비활성 분기가 사라졌습니다(`entity.fsh` 바닐라 72줄, 팩 599줄, 빈 줄 제외).
   실제 파이프라인의 define 값은 게임 안에서 읽으므로, 이 조합은 근사입니다.
+- 2026-12-18 오프라인 확인: 위 전처리 결과로 `EffectExtractor`를 실행했습니다. `entity`는 두 조합 모두 design-b 3.2.1 표와 같게
+  분류됐습니다. `VS_INPUT`(`Position`을 `pos`로, `UV0`를 `modifiedUV`로), `VS_VARYING` 4개(추가 3개와 바닐라 `texCoord0`),
+  `FS_UV`(`uv`), `FS_DISCARD`(`rigHidden`)이고, 초상 렌더링 분기는 GUI 전용으로 비우거나 early return으로 미분류 처리했습니다.
+  `item`은 리그 디코드와 숨김 discard만 분류되고, 화면 좌표를 다시 쓰는 부분(`gl_Position = clipPosition` 등)은 미분류로 남았습니다.
+  `text`는 `VS_INPUT`만 분류되고 나머지 35개는 미분류입니다. 시간은 JVM 첫 실행 약 270ms, 이후 `entity`, `item` 16~57ms,
+  17,000줄인 `text` 410~580ms입니다(디스크 캐시 전, 한 스레드).
 - Mixin 대상 시그니처는 Iris 1.12.4+mc26.4 jar와 26.4 client jar 바이트코드(`javap`)로 대조했습니다.
 
 ## 주요 현황
@@ -66,7 +72,7 @@
 | include 펼치기 (`IncludeExpander`) | 구현됨. 자동 검증(단위 테스트 5개), 실제 서버 팩 6개 파일 오프라인 확인 | 인게임 스캔 로그에서 누락 경고 없음 확인 |
 | 위험 확인: location 없는 varying, VS 텍스처 읽기 | 인게임 확인(7차 Vulkan, 8차 OpenGL 3.3, BSL): 대상 엔티티가 단색 파랑. `flat int` varying이 FS까지 전달되고 VS의 `textureSize(gtexture)`가 0보다 큼 | `vec4` varying은 컴파일과 링크만 확인(값 정확도는 미확인) |
 | define 전처리 (`ShaderPreprocessor`, `PipelineMacros`) | 구현됨. 자동 검증(단위 테스트 3개), 실제 서버 팩 6개 파일을 대표 define 조합 2개로 오프라인 전처리해 오류 없음 확인 | 실제 파이프라인 define으로 인게임 확인(효과 추출과 함께 연결) |
-| AST 효과 추출 | 미구현. 실제 팩 분석으로 `FS_UV` hook, varying location 제거 규칙 추가(design-b 3.2) | - |
+| AST 효과 추출 (`EffectExtractor`) | 구현됨. 자동 검증(단위 테스트 5개), 실제 서버 팩 `entity`, `item`, `text` 오프라인 분류 확인. 게임 실행 흐름에는 아직 연결하지 않음 | 실제 파이프라인 define과 함께 인게임 로그로 분류 확인, 주입기 연결 |
 | 새 uniform 등록(Vulkan 배치) | 미구현 | - |
 | 셰이더팩 로드 시 미리 생성 | 구현됨. Vulkan + BSL에서 생성과 준비 오류 없음을 로그로 확인(3차) | OpenGL, 로드 시간 증가 분리 측정 |
 | 합성 폴백 변형 | 구현됨. replay 중에만 ShaderSynthesizer 반환값에 주입 | 해당 프로그램이 없는 셰이더팩으로 확인 |
