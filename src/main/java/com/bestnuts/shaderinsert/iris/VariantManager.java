@@ -11,8 +11,9 @@ import com.bestnuts.shaderinsert.poc.PocInjector;
 import com.bestnuts.shaderinsert.resource.EffectCatalog;
 import com.bestnuts.shaderinsert.resource.ResourceScanner;
 import com.bestnuts.shaderinsert.resource.ShaderScanResult;
-import net.irisshaders.iris.Iris;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.blaze3d.systems.RenderSystem;
+import net.irisshaders.iris.Iris;
 import net.irisshaders.iris.pipeline.IrisRenderingPipeline;
 import net.irisshaders.iris.pipeline.programs.ExtendedShader;
 import net.irisshaders.iris.pipeline.programs.ShaderKey;
@@ -245,7 +246,16 @@ public final class VariantManager {
 			return null;
 		}
 		EffectInjector.Samplers samplers = EffectInjector.Samplers.of(vertex, fragment);
-		SymbolMapper.Mapped mapped = SymbolMapper.map(outcome.effects(), samplers.vertex(), samplers.fragment(), shadow);
+		boolean zeroToOne = RenderSystem.getDevice().getDeviceInfo().isZZeroToOne();
+		SymbolMapper.Mapped mapped = SymbolMapper.map(outcome.effects(), samplers.vertex(), samplers.fragment(), shadow,
+			zeroToOne);
+		if (!mapped.ok() && !shadow && outcome.effects().withoutClip() != null) {
+			// 클립 효과를 매핑할 수 없으면 그것만 빼고 나머지 효과를 넣는다.
+			ShaderInsertClient.LOGGER.warn("[{}] clip effect uses unsupported symbols {}; injecting the rest", id,
+				mapped.unsupported());
+			mapped = SymbolMapper.map(outcome.effects().withoutClip(), samplers.vertex(), samplers.fragment(), false,
+				zeroToOne);
+		}
 		if (!mapped.ok()) {
 			ShaderInsertClient.LOGGER.warn("[{}] effect uses unsupported symbols {}; using Iris program", id,
 				mapped.unsupported());

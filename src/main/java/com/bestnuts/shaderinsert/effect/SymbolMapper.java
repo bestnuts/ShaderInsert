@@ -43,10 +43,20 @@ public final class SymbolMapper {
 	/** 효과 심볼에 붙이는 접두사 */
 	public static final String PREFIX = "si_";
 
-	/** 셰이더팩 프로그램에서 쓸 이름으로 바꾼 한 단계의 효과. */
+	/**
+	 * 셰이더팩 프로그램에서 쓸 이름으로 바꾼 한 단계의 효과.
+	 *
+	 * @param epilogue 셰이더팩 {@code main()} 뒤에 실행할 문장({@link Hook#VS_CLIP})
+	 */
 	public record MappedStage(List<String> globals, List<String> prologue, Map<String, String> inputReplacements,
-							  @Nullable String uvReplacement, Set<Hook> hooks, boolean usesAlbedoSampler) {
+							  @Nullable String uvReplacement, Set<Hook> hooks, boolean usesAlbedoSampler,
+							  List<String> epilogue) {
 		public static final MappedStage EMPTY = new MappedStage(List.of(), List.of(), Map.of(), null, Set.of(), false);
+
+		public MappedStage(List<String> globals, List<String> prologue, Map<String, String> inputReplacements,
+						   @Nullable String uvReplacement, Set<Hook> hooks, boolean usesAlbedoSampler) {
+			this(globals, prologue, inputReplacements, uvReplacement, hooks, usesAlbedoSampler, List.of());
+		}
 	}
 
 	/** 단계 사이로 넘기는 값. 버텍스와 프래그먼트 양쪽이 같은 {@code si_} 이름을 쓴다. location은 붙이지 않는다. */
@@ -86,7 +96,8 @@ public final class SymbolMapper {
 		// Iris는 reversed depth를 되돌린 값을 준다. x, y, w 성분(원근 여부, 화면 비율)은 바닐라와 같고 깊이 성분만 다르다.
 		"ProjMat", "gl_ProjectionMatrix",
 		"ModelViewMat", "gl_ModelViewMatrix",
-		"TextureMat", "gl_TextureMatrix[0]");
+		"TextureMat", "gl_TextureMatrix[0]",
+		"ScreenSize", "vec2(viewWidth, viewHeight)");
 
 	/** 그림자 패스에서 {@code ProjMat} 대신 쓰는 카메라 투영. 셰이더팩에 선언이 없으면 주입기가 선언한다 */
 	public static final String SHADOW_PROJECTION = "gbufferProjection";
@@ -102,9 +113,42 @@ public final class SymbolMapper {
 		"ModelViewMat", "gbufferModelView",
 		"Position", "(shadowModelViewInverse * gl_Vertex).xyz");
 
-	/** 주입 코드가 쓸 수 있는 셰이더팩 uniform. 셰이더팩에 선언이 없으면 주입기가 선언한다 */
-	public static final List<String> PACK_UNIFORMS = List.of(SHADOW_PROJECTION, "gbufferModelView", "shadowModelView",
-		"shadowModelViewInverse");
+	/** 주입 코드가 쓸 수 있는 셰이더팩 uniform과 타입. 셰이더팩에 선언이 없으면 주입기가 선언한다 */
+	public static final Map<String, String> PACK_UNIFORMS = new LinkedHashMap<>();
+
+	static {
+		for (String name : List.of(SHADOW_PROJECTION, "gbufferModelView", "shadowModelView", "shadowModelViewInverse")) {
+			PACK_UNIFORMS.put(name, "mat4");
+		}
+		PACK_UNIFORMS.put("viewWidth", "float");
+		PACK_UNIFORMS.put("viewHeight", "float");
+	}
+
+	/** {@link Hook#VS_CLIP} 효과가 만든 클립 좌표(바닐라 깊이 규약)와 바닐라 기본 클립 좌표를 담는 전역 */
+	public static final String CLIP = PREFIX + "clip";
+	public static final String CLIP_DEFAULT = PREFIX + "clipDefault";
+
+	/**
+	 * {@link Hook#VS_CLIP} 효과에서 {@code ProjMat}으로 쓰는 바닐라 투영. Iris가 {@code gl_ProjectionMatrix}에 적용한
+	 * {@code iris_undoRevZ}를 되돌려 reversed depth 투영을 다시 만든다. 효과의 클립 좌표가 바닐라 규약(리소스팩이 쓰는
+	 * {@code hfReverseDepth} 같은 상수 깊이 포함) 그대로 나오게 하고, 셰이더팩 {@code main()} 뒤에서 셰이더팩 규약으로 바꾼다.
+	 */
+	private static final String VANILLA_PROJECTION = PREFIX + "vanillaProjection";
+
+	private static List<String> clipGlobals(boolean zeroToOne) {
+		String undo = zeroToOne ? "0.5 * (p[i][3] - p[i][2])" : "-p[i][2]";
+		// Iris DepthTransformer가 셰이더팩 main() 뒤에 하는 변환의 역. 덮어쓴 값도 Iris 변환을 거쳐 바닐라 값으로 돌아간다.
+		String toPack = zeroToOne ? "c.w - 2.0 * c.z" : "-c.z";
+		return List.of(
+			"vec4 " + CLIP + ";",
+			"vec4 " + CLIP_DEFAULT + ";",
+			"mat4 " + VANILLA_PROJECTION + "(mat4 p) { for (int i = 0; i < 4; i++) { p[i][2] = " + undo + "; } return p; }",
+			"vec4 " + PREFIX + "clipToPack(vec4 c) { c.z = " + toPack + "; return c; }",
+			"bool " + PREFIX + "clipChanged(vec4 a, vec4 b) { return any(greaterThan(abs(a - b), vec4(1.0e-4 * max(abs(b.w), 1.0)))); }");
+	}
+
+	private static final String CLIP_EPILOGUE = "if (" + PREFIX + "clipChanged(" + CLIP + ", " + CLIP_DEFAULT + ")) { gl_Position = "
+		+ PREFIX + "clipToPack(" + CLIP + "); }";
 
 	/** 블록 텍스처. 셰이더팩이 그 단계에서 쓰는 이름(gtexture, texture, tex)으로 바꾼다 */
 	private static final String ALBEDO_SAMPLER = "Sampler0";
@@ -126,6 +170,18 @@ public final class SymbolMapper {
 	 *               {@code gbufferProjection}은 reversed depth가 아니므로 깊이 성분은 바닐라와 다르다
 	 */
 	public static Mapped map(ProgramEffects effects, String vertexSampler, String fragmentSampler, boolean shadow) {
+		return map(effects, vertexSampler, fragmentSampler, shadow, true);
+	}
+
+	/**
+	 * @param zeroToOne 장치의 클립 깊이 범위가 0~1이면 true(Vulkan). {@link Hook#VS_CLIP}의 깊이 변환에 쓴다
+	 */
+	public static Mapped map(ProgramEffects effects, String vertexSampler, String fragmentSampler, boolean shadow,
+							 boolean zeroToOne) {
+		if (shadow && effects.withoutClip() != null) {
+			// 클립 좌표를 바꾸는 효과(화면 마커 등)는 그림자에 그리지 않는다.
+			effects = effects.withoutClip();
+		}
 		List<String> unsupported = new ArrayList<>();
 		Set<String> declared = new LinkedHashSet<>();
 		Set<String> fields = new LinkedHashSet<>();
@@ -153,19 +209,24 @@ public final class SymbolMapper {
 			}
 		}
 
-		MappedStage vertex = stage(effects.vertex(), "vertex", true, vertexSampler, vertexNames, declared, unsupported, shadow);
+		MappedStage vertex = stage(effects.vertex(), "vertex", true, vertexSampler, vertexNames, declared, unsupported, shadow,
+			zeroToOne);
 		MappedStage fragment = stage(effects.fragment(), "fragment", false, fragmentSampler, fragmentNames, declared,
-			unsupported, shadow);
+			unsupported, shadow, zeroToOne);
 		return new Mapped(vertex, fragment, List.copyOf(varyings), List.copyOf(unsupported));
 	}
 
 	private static MappedStage stage(StageEffects stage, String label, boolean vertex, String sampler,
 									 Map<String, String> renames, Set<String> declared, List<String> unsupported,
-									 boolean shadow) {
+									 boolean shadow, boolean zeroToOne) {
 		if (stage.isEmpty()) {
 			return MappedStage.EMPTY;
 		}
 		Map<String, String> names = new HashMap<>(renames);
+		boolean clip = vertex && stage.hooks().contains(Hook.VS_CLIP);
+		if (clip) {
+			names.put("gl_Position", CLIP);
+		}
 		boolean usesSampler = false;
 		for (String external : stage.externals()) {
 			if (declared.contains(external)) {
@@ -173,6 +234,9 @@ public final class SymbolMapper {
 				continue;
 			}
 			String target = shadow && SHADOW_NAMES.containsKey(external) ? SHADOW_NAMES.get(external) : UNIFORMS.get(external);
+			if (clip && external.equals("ProjMat")) {
+				target = VANILLA_PROJECTION + "(gl_ProjectionMatrix)";
+			}
 			if (target == null && vertex) {
 				target = VERTEX_INPUTS.get(external);
 			}
@@ -186,8 +250,22 @@ public final class SymbolMapper {
 			}
 			names.put(external, target);
 		}
-		List<String> globals = stage.globals().stream().map(text -> rename(text, names)).toList();
-		List<String> prologue = stage.prologue().stream().map(text -> rename(text, names)).toList();
+		List<String> globals = new ArrayList<>();
+		List<String> prologue = new ArrayList<>();
+		List<String> epilogue = new ArrayList<>();
+		if (clip) {
+			globals.addAll(clipGlobals(zeroToOne));
+		}
+		stage.globals().forEach(text -> globals.add(rename(text, names)));
+		stage.prologue().forEach(text -> prologue.add(rename(text, names)));
+		if (clip) {
+			if (stage.clipDefault() == null) {
+				unsupported.add(label + ": clip effect without the vanilla clip expression");
+			} else {
+				prologue.add(CLIP_DEFAULT + " = " + rename(stage.clipDefault(), names) + ";");
+				epilogue.add(CLIP_EPILOGUE);
+			}
+		}
 		Map<String, String> inputs = new LinkedHashMap<>();
 		stage.inputReplacements().forEach((input, value) -> {
 			String mapped = rename(value, names);
@@ -198,7 +276,8 @@ public final class SymbolMapper {
 			inputs.put(input, mapped);
 		});
 		String uv = stage.uvReplacement() == null ? null : rename(stage.uvReplacement(), names);
-		return new MappedStage(globals, prologue, inputs, uv, stage.hooks(), usesSampler);
+		return new MappedStage(List.copyOf(globals), List.copyOf(prologue), inputs, uv, stage.hooks(), usesSampler,
+			List.copyOf(epilogue));
 	}
 
 	/**

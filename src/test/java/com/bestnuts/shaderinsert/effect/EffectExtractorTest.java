@@ -353,4 +353,75 @@ class EffectExtractorTest {
 		assertEquals(1, effects.unclassified().stream().filter(n -> n.startsWith("vertex: early return")).count(),
 			effects.unclassified().toString());
 	}
+
+	@Test
+	void packThatComputesItsOwnClipPositionIsAClipEffect() throws Exception {
+		String pack = VANILLA_VERTEX
+			.replace("layout(location = 1) out vec2 texCoord0;", """
+				layout(location = 1) out vec2 texCoord0;
+				layout(std140) uniform Globals { vec2 ScreenSize; };
+				bool make_marker(inout vec4 clip) {
+				    if (texCoord0.x < 0.5) {
+				        return false;
+				    }
+				    texCoord0 += vec2(0.25, 0.0);
+				    clip = vec4(clip.xy / clip.w * (ScreenSize.y / ScreenSize.x), 1.0, 1.0);
+				    return true;
+				}""")
+			.replace("    gl_Position = ProjMat * ModelViewMat * vec4(Position, 1.0);\n", "")
+			.replace("    texCoord0 = UV0;\n", """
+				    texCoord0 = UV0;
+				    vec4 clipPosition = ProjMat * ModelViewMat * vec4(Position, 1.0f);
+				    make_marker(clipPosition);
+				    gl_Position = clipPosition;
+				""");
+
+		ProgramEffects effects = EffectExtractor.extract(VANILLA_VERTEX, pack, VANILLA_FRAGMENT, VANILLA_FRAGMENT);
+
+		StageEffects vertex = effects.vertex();
+		assertEquals(Set.of(Hook.VS_CLIP, Hook.VS_VARYING, Hook.VS_INPUT), vertex.hooks());
+		assertEquals("ProjMat * ModelViewMat * vec4(Position, 1.0f)", vertex.clipDefault());
+		assertEquals(List.of("texCoord0 = UV0;", "vec4 clipPosition = ProjMat * ModelViewMat * vec4(Position, 1.0f);",
+			"make_marker(clipPosition);", "gl_Position = clipPosition;"), vertex.prologue());
+		// 클립 계산이 옮긴 텍스처 좌표를 셰이더팩도 읽게 한다.
+		assertEquals(Map.of("UV0", "texCoord0"), vertex.inputReplacements());
+		assertEquals(List.of("texCoord0"), effects.varyings().stream().map(Varying::vertexName).toList());
+		assertTrue(vertex.externals().contains("ScreenSize"), vertex.externals().toString());
+
+		// 그림자 패스용: 클립 계산이 없으면 바닐라와 같으므로 효과가 없다.
+		assertTrue(effects.withoutClip() != null && effects.withoutClip().isEmpty(), String.valueOf(effects.withoutClip()));
+	}
+
+	@Test
+	void vanillaClipSymbolsTheResourcePackDoesNotDeclareAreStillExternals() throws Exception {
+		String pack = """
+			#version 330
+			layout(location = 0) in vec3 Position;
+			void main() {
+			    vec2 ring = dot(Position.xz, Position.xz) > 0.0 ? normalize(Position.xz) * 4.0 : vec2(0.0);
+			    gl_Position = vec4(ring, 0.5, 1.0);
+			}
+			""";
+		String vanilla = """
+			#version 330
+			layout(std140) uniform Projection { mat4 ProjMat; };
+			layout(std140) uniform DynamicTransforms { mat4 ModelViewMat; vec4 ColorModulator; };
+			layout(location = 0) in vec3 Position;
+			void main() {
+			    gl_Position = ProjMat * ModelViewMat * vec4(Position, 1.0);
+			}
+			""";
+		String fragment = """
+			#version 330
+			layout(location = 0) out vec4 fragColor;
+			void main() {
+			    fragColor = vec4(1.0);
+			}
+			""";
+
+		StageEffects vertex = EffectExtractor.extract(vanilla, pack, fragment, fragment).vertex();
+
+		assertTrue(vertex.hooks().contains(Hook.VS_CLIP), vertex.hooks().toString());
+		assertEquals(Set.of("Position", "ProjMat", "ModelViewMat"), vertex.externals());
+	}
 }

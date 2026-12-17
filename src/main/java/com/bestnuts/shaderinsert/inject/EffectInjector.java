@@ -54,7 +54,7 @@ public final class EffectInjector {
 		"^\\s*(?:layout\\s*\\([^)]*\\)\\s*)?(?:in|attribute)\\b");
 	/** Iris가 셰이더팩 원문에서 거부하는 이름(TransformPatcher internalPrefixes) */
 	private static final Pattern RESERVED = Pattern.compile("\\b(?:iris_\\w*|irisMain|moj_import)\\b");
-	private static final Pattern UNIFORM_MAT4 = Pattern.compile("\\buniform\\s+mat4\\s+([^;]*);");
+	private static final Pattern UNIFORM = Pattern.compile("\\buniform\\s+\\w+\\s+([^;]*);");
 	private static final Pattern FTRANSFORM = Pattern.compile("\\bftransform\\s*\\(\\s*\\)");
 	private static final Pattern IDENTIFIER = Pattern.compile("\\b[A-Za-z_][A-Za-z0-9_]*\\b");
 	private static final Pattern ALBEDO_SAMPLER = Pattern.compile(
@@ -120,18 +120,15 @@ public final class EffectInjector {
 		if (declareSampler && stage.usesAlbedoSampler()) {
 			header.add("uniform sampler2D gtexture;");
 		}
-		String used = String.join("\n", stage.prologue()) + "\n" + String.join("\n", assignments);
-		for (String uniform : SymbolMapper.PACK_UNIFORMS) {
-			if (containsIdentifier(used, uniform) && !declaresUniform(pack, uniform)) {
-				header.add("uniform mat4 " + uniform + ";");
-			}
-		}
+		String used = String.join("\n", stage.globals()) + "\n" + String.join("\n", stage.prologue()) + "\n"
+			+ String.join("\n", assignments);
+		declarePackUniforms(pack, used, header);
 		List<String> declarations = new ArrayList<>();
 		for (MappedVarying varying : varyings) {
 			declarations.add(varying.declaration(true));
 		}
 		String body = String.join("\n", indent(stage.prologue())) + "\n" + String.join("\n", indent(assignments));
-		return new Injected(assemble(code, header, declarations, stage.globals(), body), notes);
+		return new Injected(assemble(code, header, declarations, stage.globals(), body, stage.epilogue()), notes);
 	}
 
 	/**
@@ -158,19 +155,20 @@ public final class EffectInjector {
 		if (declareSampler && stage.usesAlbedoSampler()) {
 			header.add("uniform sampler2D gtexture;");
 		}
+		declarePackUniforms(pack, String.join("\n", stage.globals()) + "\n" + String.join("\n", stage.prologue()), header);
 		List<String> declarations = new ArrayList<>();
 		for (MappedVarying varying : varyings) {
 			declarations.add(varying.declaration(false));
 		}
 		String body = String.join("\n", indent(stage.prologue())) + "\n" + String.join("\n", indent(assignments));
-		return new Injected(assemble(code, header, declarations, stage.globals(), body), notes);
+		return new Injected(assemble(code, header, declarations, stage.globals(), body, List.of()), notes);
 	}
 
 	/**
 	 * 셰이더팩 main을 이름 바꾸고, 머리 선언({@code #version}과 {@code #extension} 뒤), 끝에 효과 전역과 새 main을 붙인다.
 	 */
 	private static String assemble(String code, List<String> header, List<String> declarations, List<String> globals,
-								   String body) throws InjectionException {
+								   String body, List<String> epilogue) throws InjectionException {
 		String added = String.join("\n", header) + "\n" + String.join("\n", declarations) + "\n" + String.join("\n", globals)
 			+ "\n" + body;
 		Matcher reserved = RESERVED.matcher(added);
@@ -205,7 +203,11 @@ public final class EffectInjector {
 		for (String global : globals) {
 			out.append(global).append('\n');
 		}
-		out.append("void main() {\n").append(body).append("\n    ").append(PACK_MAIN).append("();\n}\n");
+		out.append("void main() {\n").append(body).append("\n    ").append(PACK_MAIN).append("();\n");
+		for (String statement : indent(epilogue)) {
+			out.append(statement).append('\n');
+		}
+		out.append("}\n");
 		return out.toString();
 	}
 
@@ -218,8 +220,17 @@ public final class EffectInjector {
 	}
 
 	/** {@code uniform mat4 a, name;}처럼 선언했는지. 선언 문장 하나 안에서만 찾는다 */
+	/** 주입 코드가 쓰는 셰이더팩 uniform 중 셰이더팩이 선언하지 않은 것을 선언한다 */
+	private static void declarePackUniforms(String pack, String used, List<String> header) {
+		SymbolMapper.PACK_UNIFORMS.forEach((uniform, type) -> {
+			if (containsIdentifier(used, uniform) && !declaresUniform(pack, uniform)) {
+				header.add("uniform " + type + " " + uniform + ";");
+			}
+		});
+	}
+
 	private static boolean declaresUniform(String code, String name) {
-		Matcher declaration = UNIFORM_MAT4.matcher(code);
+		Matcher declaration = UNIFORM.matcher(code);
 		while (declaration.find()) {
 			if (containsIdentifier(declaration.group(1), name)) {
 				return true;

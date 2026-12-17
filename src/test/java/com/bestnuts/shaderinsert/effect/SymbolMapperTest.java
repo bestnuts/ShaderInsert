@@ -114,4 +114,38 @@ class SymbolMapperTest {
 		assertEquals("si_pos + v.pos + v . pos + 1.0E-5f + si_pos.xy",
 			SymbolMapper.rename("pos + v.pos + v . pos + 1.0E-5f + pos.xy", names));
 	}
+
+	@Test
+	void clipEffectWritesAGlobalThatReplacesGlPositionAfterTheShaderpack() {
+		StageEffects vertex = new StageEffects(List.of(),
+			List.of("vec4 clipPosition = ProjMat * ModelViewMat * vec4(Position, 1.0f);",
+				"clipPosition.x *= ScreenSize.y / ScreenSize.x;", "gl_Position = clipPosition;"),
+			Map.of(), null, new LinkedHashSet<>(List.of("ProjMat", "ModelViewMat", "Position", "ScreenSize")),
+			EnumSet.of(Hook.VS_CLIP), "ProjMat * ModelViewMat * vec4(Position, 1.0)");
+		StageEffects empty = stage(List.of(), List.of(), Map.of(), null, List.of());
+		ProgramEffects base = new ProgramEffects(empty, empty, List.of(), List.of(), List.of());
+		ProgramEffects effects = new ProgramEffects(vertex, empty, List.of(), List.of(), List.of()).withWithoutClip(base);
+
+		SymbolMapper.Mapped mapped = SymbolMapper.map(effects, "gtexture", "gtexture", false, true);
+
+		assertTrue(mapped.ok(), mapped.unsupported().toString());
+		assertEquals(List.of(
+				"vec4 si_clipPosition = si_vanillaProjection(gl_ProjectionMatrix) * gl_ModelViewMatrix * vec4(gl_Vertex.xyz, 1.0f);",
+				"si_clipPosition.x *= vec2(viewWidth, viewHeight).y / vec2(viewWidth, viewHeight).x;",
+				"si_clip = si_clipPosition;",
+				"si_clipDefault = si_vanillaProjection(gl_ProjectionMatrix) * gl_ModelViewMatrix * vec4(gl_Vertex.xyz, 1.0);"),
+			mapped.vertex().prologue());
+		assertEquals(List.of("if (si_clipChanged(si_clip, si_clipDefault)) { gl_Position = si_clipToPack(si_clip); }"),
+			mapped.vertex().epilogue());
+		// Vulkan(0~1): reversed depth를 되돌리는 Iris 변환의 역
+		assertTrue(mapped.vertex().globals().contains("vec4 si_clipToPack(vec4 c) { c.z = c.w - 2.0 * c.z; return c; }"),
+			mapped.vertex().globals().toString());
+		assertTrue(SymbolMapper.map(effects, "gtexture", "gtexture", false, false).vertex().globals()
+			.contains("vec4 si_clipToPack(vec4 c) { c.z = -c.z; return c; }"));
+
+		// 그림자 패스에는 클립 효과를 넣지 않는다.
+		SymbolMapper.Mapped shadow = SymbolMapper.map(effects, "gtexture", "gtexture", true, true);
+		assertTrue(shadow.vertex().prologue().isEmpty(), shadow.vertex().prologue().toString());
+		assertTrue(shadow.vertex().epilogue().isEmpty());
+	}
 }

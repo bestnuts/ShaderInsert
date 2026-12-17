@@ -95,6 +95,9 @@ public final class EffectExtractor {
 	private static final Pattern TOKEN = Pattern.compile(
 		"(?:\\d+\\.\\d*|\\.\\d+|\\d+(?=[eE][+-]?\\d))(?:[eE][+-]?\\d+)?[fF]?(?:[lL][fF])?"
 			+ "|0[xX][0-9a-fA-F]+[uU]?|\\d+[uU]?|[A-Za-z_]\\w*|\\S");
+	private static final String CLIP = "gl_Position";
+	/** 정점 텍스처 좌표를 그대로 출력에 옮기는 문장 */
+	private static final Pattern UV_COPY = Pattern.compile("(\\w+) = UV0;");
 	private static final Pattern LOCATION = Pattern.compile("location\\s*=\\s*(\\d+)");
 	private static final Pattern LAYOUT = Pattern.compile("layout\\s*\\([^)]*\\)");
 	private static final Pattern STRUCT_NAME = Pattern.compile("\\bstruct\\s+(\\w+)");
@@ -122,7 +125,12 @@ public final class EffectExtractor {
 		for (Unit unit : List.of(vv, pv, vf, pf)) {
 			unit.analyze();
 		}
-		return new Analysis(vv, pv, vf, pf, folded).run();
+		ProgramEffects effects = new Analysis(vv, pv, vf, pf, folded, true).run();
+		if (effects.vertex().hooks().contains(Hook.VS_CLIP)) {
+			// 그림자 패스와 클립 효과를 매핑할 수 없는 경우에 쓸 효과. 클립 계산 없이 다시 뽑는다.
+			return effects.withWithoutClip(new Analysis(vv, pv, vf, pf, folded, false).run());
+		}
+		return effects;
 	}
 
 	private static final class Analysis {
@@ -130,7 +138,11 @@ public final class EffectExtractor {
 		private final List<String> unclassified = new ArrayList<>();
 		private final List<String> dropped = new ArrayList<>();
 
-		Analysis(Unit vanillaVertex, Unit packVertex, Unit vanillaFragment, Unit packFragment, List<String> folded) {
+		/** {@link Hook#VS_CLIP}을 찾는다 */
+		private final boolean clip;
+
+		Analysis(Unit vanillaVertex, Unit packVertex, Unit vanillaFragment, Unit packFragment, List<String> folded, boolean clip) {
+			this.clip = clip;
 			this.dropped.addAll(folded);
 			this.vanillaVertex = vanillaVertex;
 			this.packVertex = packVertex;
@@ -171,7 +183,7 @@ public final class EffectExtractor {
 					unclassified.add("fragment: needs varying " + String.join(", ", missing)
 						+ " that the kept vertex code does not write: " + statement.text);
 				}
-				fragment = new Kept(List.of(), Map.of(), null, EnumSet.noneOf(Hook.class));
+				fragment = new Kept(List.of(), Map.of(), null, EnumSet.noneOf(Hook.class), null);
 				fragmentToVertex.clear();
 				// 버텍스 분석을 다시 하므로 첫 분석이 남긴 기록은 지운다.
 				List<String> notes = new ArrayList<>(unclassified.subList(unclassifiedBefore, unclassified.size()));
@@ -183,6 +195,10 @@ public final class EffectExtractor {
 
 			List<Varying> varyings = new ArrayList<>();
 			Set<String> written = intersect(vertex.writes(), packVertex.outputs.keySet());
+			if (vertex.clipDefault != null) {
+				// 클립 계산이 부르는 함수 안에서 읽고 쓰는 출력도 선언해야 컴파일된다(예: waypoint의 lightColor).
+				written.addAll(intersect(withGlobals(packVertex, vertex.reads()).used(), packVertex.outputs.keySet()));
+			}
 			for (String name : written) {
 				Io out = packVertex.outputs.get(name);
 				String fragmentName = null;
@@ -201,6 +217,9 @@ public final class EffectExtractor {
 			}
 			if (!varyings.isEmpty()) {
 				vertexHooks.add(Hook.VS_VARYING);
+			}
+			if (vertex.clipDefault != null) {
+				vertexHooks.add(Hook.VS_CLIP);
 			}
 			if (vertexHooks.isEmpty() && !vertex.statements.isEmpty()) {
 				// 입력도 바꾸지 않고 넘기는 값도 없는 버텍스 코드는 결과에 영향이 없다.
@@ -265,7 +284,7 @@ public final class EffectExtractor {
 				hooks.add(Hook.FS_DISCARD);
 			}
 			reportUnused("fragment", alignment.added, kept, excluded, packFragment);
-			return new Kept(kept, Map.of(), uv, hooks);
+			return new Kept(kept, Map.of(), uv, hooks, null);
 		}
 
 		private Kept vertex(Set<String> neededVaryings) {
@@ -291,9 +310,61 @@ public final class EffectExtractor {
 					unclassified.add("vertex: early return: " + statement.text);
 				}
 			}
-			List<Stmt> kept = slice(packVertex.main, anchors, Set.of(), neededVaryings, excluded);
+			Stmt clipStatement = clip ? clipStatement(alignment, excluded) : null;
+			String clipDefault = null;
+			if (clipStatement != null) {
+				clipDefault = vanillaClip(replacements);
+				if (clipDefault == null) {
+					clipStatement = null;
+				}
+			}
+			List<Stmt> kept = clipStatement == null
+				? slice(packVertex.main, anchors, Set.of(), neededVaryings, excluded)
+				: slice(packVertex.main, anchors, Set.of(clipStatement), neededVaryings, excluded, packVertex);
+			if (clipStatement != null) {
+				// 텍스처 좌표를 받는 출력을 클립 계산이 바꾸면(waypoint가 그림 칸으로 옮김) 셰이더팩도 그 좌표를 읽게 한다.
+				for (Stmt statement : kept) {
+					Matcher matcher = UV_COPY.matcher(statement.text);
+					if (matcher.matches() && packVertex.outputs.containsKey(matcher.group(1))) {
+						replacements.putIfAbsent("UV0", matcher.group(1));
+					}
+				}
+			}
 			reportUnused("vertex", alignment.added, kept, excluded, packVertex);
-			return new Kept(kept, replacements, null, EnumSet.noneOf(Hook.class));
+			return new Kept(kept, replacements, null, EnumSet.noneOf(Hook.class), clipDefault);
+		}
+
+		/**
+		 * 리소스팩이 클립 좌표를 직접 정하는 문장. {@code main()} 최상위에서 {@code gl_Position}을 쓰는 새 문장이 {@code gl_Position = 식;}
+		 * 하나뿐이고 일찍 돌아오는 문장이 {@code gl_Position}을 쓰지 않을 때만 고른다. 아니면 null
+		 */
+		private @Nullable Stmt clipStatement(Alignment alignment, Set<Stmt> excluded) {
+			List<Stmt> writers = alignment.added.stream()
+				.filter(statement -> !excluded.contains(statement) && statement.writes.contains(CLIP))
+				.toList();
+			if (writers.size() != 1 || !writers.get(0).text.startsWith(CLIP + " = ")) {
+				return null;
+			}
+			if (excluded.stream().anyMatch(statement -> statement.writes.contains(CLIP))) {
+				unclassified.add("vertex: gl_Position is also written by an early return; clip effect left out");
+				return null;
+			}
+			return writers.get(0);
+		}
+
+		/** 바닐라가 {@code gl_Position}에 넣는 식. 효과가 바꾼 정점 입력은 효과 쪽 이름으로 바꾼다. 없으면 null */
+		private @Nullable String vanillaClip(Map<String, String> replacements) {
+			List<Stmt> writers = vanillaVertex.main.stream().filter(statement -> statement.writes.contains(CLIP)).toList();
+			if (writers.size() != 1 || !writers.get(0).text.startsWith(CLIP + " = ") || !writers.get(0).text.endsWith(";")) {
+				return null;
+			}
+			String text = writers.get(0).text;
+			String expression = text.substring(CLIP.length() + 3, text.length() - 1).strip();
+			for (Map.Entry<String, String> entry : replacements.entrySet()) {
+				expression = expression.replaceAll("\\b" + Pattern.quote(entry.getKey()) + "\\b",
+					Matcher.quoteReplacement(entry.getValue()));
+			}
+			return expression;
 		}
 
 		/**
@@ -302,6 +373,14 @@ public final class EffectExtractor {
 		 */
 		private static List<Stmt> slice(List<Stmt> statements, Map<Stmt, Set<String>> anchors, Set<Stmt> roots,
 										Set<String> live, Set<Stmt> excluded) {
+			return slice(statements, anchors, roots, live, excluded, null);
+		}
+
+		/**
+		 * @param through null이 아니면 남긴 문장이 부르는 전역 함수 안에서 읽는 이름까지 따라간다(그 단위의 전역)
+		 */
+		private static List<Stmt> slice(List<Stmt> statements, Map<Stmt, Set<String>> anchors, Set<Stmt> roots,
+										Set<String> live, Set<Stmt> excluded, @Nullable Unit through) {
 			Set<String> needed = new HashSet<>(live);
 			Deque<Stmt> kept = new ArrayDeque<>();
 			for (int i = statements.size() - 1; i >= 0; i--) {
@@ -313,7 +392,7 @@ public final class EffectExtractor {
 					|| !intersect(statement.defines(), needed).isEmpty();
 				if (keep) {
 					kept.addFirst(statement);
-					needed.addAll(statement.reads);
+					needed.addAll(through == null ? statement.reads : readsThrough(through, statement.reads));
 				}
 				Set<String> anchored = anchors.get(statement);
 				if (anchored != null) {
@@ -389,6 +468,9 @@ public final class EffectExtractor {
 				reads.addAll(statement.reads);
 			}
 			reads.addAll(kept.inputReplacements.keySet());
+			if (kept.clipDefault != null) {
+				tokens(kept.clipDefault).stream().filter(EffectExtractor::isIdentifier).forEach(reads::add);
+			}
 			Closure closure = withGlobals(pack, reads);
 			Set<String> used = closure.used();
 			Set<Global> globals = closure.globals();
@@ -398,10 +480,18 @@ public final class EffectExtractor {
 					externals.add(name);
 				}
 			}
+			if (kept.clipDefault != null) {
+				// 바닐라 기본 식은 리소스팩이 선언하지 않은 바닐라 심볼을 쓸 수 있다(서버 팩 sky.vsh는 ProjMat을 선언하지 않는다).
+				for (String name : tokens(kept.clipDefault)) {
+					if (vanillaVertex.uniforms.contains(name) || vanillaVertex.inputs.containsKey(name)) {
+						externals.add(name);
+					}
+				}
+			}
 			return new StageEffects(
 				pack.globals.values().stream().filter(globals::contains).map(g -> g.text).toList(),
 				kept.statements.stream().map(s -> s.text).toList(),
-				Map.copyOf(kept.inputReplacements), kept.uvReplacement, Set.copyOf(externals), Set.copyOf(hooks));
+				Map.copyOf(kept.inputReplacements), kept.uvReplacement, Set.copyOf(externals), Set.copyOf(hooks), kept.clipDefault);
 		}
 
 		/** 효과 코드가 읽는 이름에, 그 코드가 부르는 전역 함수, 상수, 구조체와 그것들이 읽는 이름을 고정점까지 더한다. */
@@ -425,6 +515,29 @@ public final class EffectExtractor {
 		private record Closure(Set<String> used, Set<Global> globals) {
 		}
 
+		/**
+		 * 문장이 읽는 이름에, 부르는 전역 함수 안에서 읽는 이름을 더한다. 함수 안에서 대입만 하는 이름({@code lightColor = vec4(1.0);})은
+		 * 앞 문장의 값이 필요 없으므로 넣지 않는다. 복합 대입({@code uv -= d;})은 읽기다.
+		 */
+		private static Set<String> readsThrough(Unit pack, Set<String> reads) {
+			Set<String> out = new HashSet<>(reads);
+			for (Global global : withGlobals(pack, reads).globals()) {
+				List<String> tokens = global.tokens();
+				for (int i = 0; i < tokens.size(); i++) {
+					String token = tokens.get(i);
+					if (!isIdentifier(token) || i > 0 && tokens.get(i - 1).equals(".")) {
+						continue;
+					}
+					boolean assignedOnly = i + 1 < tokens.size() && tokens.get(i + 1).equals("=")
+						&& (i + 2 >= tokens.size() || !tokens.get(i + 2).equals("="));
+					if (!assignedOnly) {
+						out.add(token);
+					}
+				}
+			}
+			return out;
+		}
+
 		/** 바닐라 문장에서 {@code name}이 모두 {@code texture(Sampler0, name)}의 좌표 인자로만 쓰였는지 본다. */
 		private static boolean isTextureCoordinate(Stmt statement, String name) {
 			long uses = statement.tokens.stream().filter(name::equals).count();
@@ -439,8 +552,8 @@ public final class EffectExtractor {
 	}
 
 	private record Kept(List<Stmt> statements, Map<String, String> inputReplacements, @Nullable String uvReplacement,
-						Set<Hook> hooks) {
-		static final Kept EMPTY = new Kept(List.of(), Map.of(), null, Set.of());
+						Set<Hook> hooks, @Nullable String clipDefault) {
+		static final Kept EMPTY = new Kept(List.of(), Map.of(), null, Set.of(), null);
 
 		Set<String> reads() {
 			Set<String> reads = new HashSet<>();

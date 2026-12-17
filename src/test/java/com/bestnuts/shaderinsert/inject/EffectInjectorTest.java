@@ -150,4 +150,24 @@ class EffectInjectorTest {
 		assertThrows(EffectInjector.InjectionException.class,
 			() -> EffectInjector.vertex("#version 120\nvoid notMain() {}\n", stage, List.of(), false));
 	}
+
+	@Test
+	void clipEpilogueRunsAfterShaderpackMainAndViewSizeIsDeclared() throws Exception {
+		MappedStage stage = new MappedStage(List.of("vec4 si_clip;"),
+			List.of("si_clip = vec4(1.0 / viewWidth, 0.0, 1.0, 1.0);"), Map.of(), null, EnumSet.of(Hook.VS_CLIP), false,
+			List.of("gl_Position = si_clip;"));
+
+		String out = EffectInjector.vertex(PACK_VERTEX, stage, List.of(), false).source();
+
+		assertTrue(out.contains("uniform float viewWidth;"), out);
+		assertFalse(out.contains("uniform float viewHeight;"), out);
+		assertTrue(out.endsWith("""
+			void main() {
+			    si_clip = vec4(1.0 / viewWidth, 0.0, 1.0, 1.0);
+
+			    si_packMain();
+			    gl_Position = si_clip;
+			}
+			"""), out);
+	}
 }

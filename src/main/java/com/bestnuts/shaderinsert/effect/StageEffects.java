@@ -15,10 +15,17 @@ import java.util.Set;
  * @param uvReplacement     {@link Hook#FS_UV}: 새 텍스처 좌표를 담은 지역 변수 이름. 없으면 null
  * @param externals         효과 코드가 읽는 바닐라 uniform, sampler, 정점 입력 이름
  * @param hooks             이 단계에서 쓰는 hook
+ * @param clipDefault       {@link Hook#VS_CLIP}: 바닐라가 {@code gl_Position}에 넣는 식(효과의 입력 대체 이름으로 바꾼 것).
+ *                          효과 코드는 {@code gl_Position}에 클립 좌표를 쓰고, 이 값과 다를 때만 셰이더팩 값을 덮어쓴다. 없으면 null
  */
 public record StageEffects(List<String> globals, List<String> prologue, Map<String, String> inputReplacements,
-						   @Nullable String uvReplacement, Set<String> externals, Set<Hook> hooks) {
+						   @Nullable String uvReplacement, Set<String> externals, Set<Hook> hooks, @Nullable String clipDefault) {
 	public static final StageEffects EMPTY = new StageEffects(List.of(), List.of(), Map.of(), null, Set.of(), Set.of());
+
+	public StageEffects(List<String> globals, List<String> prologue, Map<String, String> inputReplacements,
+						@Nullable String uvReplacement, Set<String> externals, Set<Hook> hooks) {
+		this(globals, prologue, inputReplacements, uvReplacement, externals, hooks, null);
+	}
 
 	public boolean isEmpty() {
 		return hooks.isEmpty();
