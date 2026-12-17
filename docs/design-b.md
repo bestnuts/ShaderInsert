@@ -1,0 +1,145 @@
+# B안 상세 설계: 셰이더팩 프로그램 안에 단일 패스로 합치기 (2026-12-17)
+
+## 0. 문제 정의
+
+- Iris가 켜지면 entity, item, armor, text 등 월드 렌더 파이프라인이 바닐라 코어 셰이더가 아니라
+  **셰이더팩의 gbuffers 프로그램**(gbuffers_entities, gbuffers_hand, gbuffers_block …)으로 바뀐다.
+  그래서 리소스팩 코어 셰이더 효과가 전부 사라진다.
+- 이전 ShaderLink는 셰이더 코드를 한 번 더 작성해 **별도로 렌더링**했다. 패스와 드로우콜이 늘어서 성능이 나빴다.
+- **목표**: 추가 패스나 드로우 없이, 리소스팩 효과를 셰이더팩 gbuffers 프로그램 **안에 컴파일 단계에서 합친다**.
+  런타임 비용은 주입된 연산만큼만 든다.
+
+## 1. 확인된 전제 (소스 기준)
+
+### Iris (`26.3-new`)
+- `MixinShaderManager_Overrides`: `RenderSystem.getCompiledPipelineNullable` RETURN에서 바닐라 `RenderPipeline`을
+  `ShaderKey`의 `ExtendedShader`로 바꿔치기한다.
+- `IrisPipelines`: **여러 파이프라인을 키 하나로 묶는다**.
+  - 예: `ENTITY_CUTOUT`, `ENTITY_CUTOUT_CULL`, `ITEM_CUTOUT`, `ARMOR_CUTOUT_NO_CULL`, `WOLF_ARMOR_CRACKS`, `ARMOR_DECAL_CUTOUT_NO_CULL`
+    → `getCutout(p)` → `ENTITIES_CUTOUT` / `BLOCK_ENTITY_DIFFUSE` / `HAND_CUTOUT_DIFFUSE` …
+    (렌더 단계와 손 렌더링 상태에 따라 갈림)
+  - 그림자 패스는 거의 다 `SHADOW_ENTITIES_CUTOUT` 하나로 간다.
+  - → **Iris의 공유 프로그램에 그대로 주입하면 같은 키를 쓰는 다른 파이프라인까지 효과가 번진다.**
+- `ShaderCreator.create(..., ShaderKey, ProgramSource, ...)` → `TransformPatcher.patchVanilla` (1단계 GLSL 변환)
+  → `ExtendedShader` → `patchProgram` → `VulkanShaderPatcher` (2단계 백엔드 맞춤: UBO, push constant, binding, sampler heap).
+
+### 26.4 바닐라 코어 셰이더
+- 통합 셰이더 + define 방식이다: `core/entity.vsh/fsh`, `core/item.vsh/fsh`, `core/text.*`, `core/block.*`, `core/particle.*` …
+  변형은 `ALPHA_CUTOUT`, `EMISSIVE`, `NO_OVERLAY`, `PER_FACE_LIGHTING`, `DISSOLVE`, `GLINT`, `APPLY_TEXTURE_MATRIX`, `OIT_*` 같은 define으로 고른다.
+  → 리소스팩 `entity.vsh` 하나가 모든 엔티티 계열 파이프라인에 영향을 준다. 파이프라인 구분은 리소스팩 쪽 `#ifdef`가 한다.
+- `#include <minecraft:xxx.glsl>` 문법을 쓴다(`#moj_import` 아님). uniform은 std140 UBO 블록이다:
+  - `DynamicTransforms { ModelViewMat, TextureMat, ColorModulator, ModelOffset }`
+  - `Projection { ProjMat }`
+  - `Globals { CameraBlockPos, GlintAlpha, CameraOffset, GameTime, ScreenSize, MenuBlurRadius, UseRgss }`
+  - 그 밖에 Fog, Lighting 블록
+- 입력은 `layout(location=N) in`이다: `Position, Color, UV0, UV1(ivec2 overlay), UV2(ivec2 light), Normal`
+  (item은 `UV3`가 있고 location이 다르다). 샘플러는 `Sampler0`(albedo), `Sampler1`(overlay), `Sampler2`(lightmap).
+
+## 2. 핵심 아이디어
+
+```
+리소스팩 core/entity.vsh·fsh ──(바닐라 원본과 AST diff)──▶ 효과 IR (hook 단위)
+                                                              │
+         셰이더팩 gbuffers_entities.vsh·fsh (ProgramSource) ◀──┘ 정해진 hook 지점에 주입 (이름 변경 + 심볼 매핑)
+                                                              │
+               Iris 1단계 → 2단계(GL/Vulkan) → 전용 변형 ExtendedShader (파이프라인별)
+```
+
+1. **효과만 뽑는다**: 리소스팩 셰이더를 같은 이름의 **바닐라 원본과 비교**해서 바뀐 부분만 효과로 본다.
+   바닐라의 조명, 안개, 오버레이 계산은 셰이더팩이 이미 하므로 버린다.
+2. **셰이더팩 문맥으로 옮긴다**: 효과 코드를 셰이더팩 프로그램의 입력과 albedo 지점에 끼운다.
+   셰이더팩의 라이팅, 그림자, 디퍼드 처리는 그대로 유지된다.
+3. **파이프라인별 전용 변형 프로그램**: Iris 공유 키를 건드리지 않는다. 리소스팩이 실제로 덮어쓴 파이프라인에만
+   `(바닐라 RenderPipeline, Iris가 고른 ShaderKey)` 쌍 단위로 변형을 따로 컴파일해서 바꿔 끼운다.
+
+## 3. 구성 요소
+
+### 3.1 ResourceScanner (리소스 리로드 시)
+- 리소스팩 스택에서 `assets/minecraft/shaders/core/*.{vsh,fsh}`와 `include/*.glsl`을 모은다.
+  바닐라 jar 원본과 해시를 비교해서 **바뀐 파일만** 대상으로 삼는다.
+- 선택 사항인 매니페스트 `assets/shaderinsert/inject.json`이 있으면 자동 분석보다 우선한다:
+  어떤 hook인지, 어떤 파이프라인에 넣을지, 끌지 말지, uniform 매핑을 직접 적어 정밀하게 제어한다.
+  → "리소스팩 내 정보 기반 필터링"이 이것이다.
+
+### 3.2 EffectExtractor (AST diff → 효과 IR)
+- 대상 파이프라인의 define 집합(`RenderPipeline`의 shader defines)으로 리소스팩 파일과 바닐라 파일을
+  **똑같이 전처리**한 뒤 glsl-transformer로 파싱해서 diff한다. define마다 따로 처리하므로 `#ifdef` 분기는 컴파일 시점에 정해진다.
+- 효과 IR의 hook 종류:
+
+| Hook | 의미 | 셰이더팩 쪽 주입 방식 |
+|---|---|---|
+| `VS_INPUT` | `Position/Color/UV0/UV1/UV2/Normal`을 모델 공간에서 변형 (정점 이동, 매직 컬러 해석 등) | `main()` 시작 부분에서 `si_in_*` 계산 → 셰이더팩의 해당 입력 참조를 전부 `si_in_*`로 이름 변경 |
+| `VS_VARYING` | 리소스팩이 추가한 varying | `si_` 접두사로 VS/FS(+GS/TES 통과)에 추가 |
+| `FS_ALBEDO` | `texture(Sampler0)` 뒤 색 변형 | 셰이더팩의 `gtexture` 샘플 호출을 `si_albedo(…)`로 감싼다 |
+| `FS_DISCARD` | 조건부 discard | FS `main()` 맨 앞에 넣는다 |
+| `FS_EMISSIVE` | 바닐라 `EMISSIVE` 또는 lightmap 무시 효과 | lightmap 좌표 입력을 최대값으로 바꾼다(대부분 팩에서 발광으로 동작) |
+| `VS_CLIP_OVERRIDE` | `gl_Position`을 clip 공간에서 직접 조작 (대체 경로) | 셰이더팩 `gl_Position` 대입 뒤에 덮어쓴다. TAA 지터와 그림자가 어긋날 수 있어 기본값은 꺼짐 |
+
+- 바닐라와 같은 코드(조명, 안개, 오버레이, OIT)는 제거한다. 분류가 확실하지 않은 diff는 **주입하지 않고 로그만 남긴다**.
+  필요하면 매니페스트로 보완한다.
+
+### 3.3 SymbolMapper (바닐라 → Iris/셰이더팩)
+- UBO 멤버와 입력 매핑 표 예시:
+  - `Position` → Iris 정점 위치 입력(`vaPosition`류). Iris 1단계가 다시 쓰기 **전** 이름 기준으로 매핑한다.
+  - `ModelViewMat`, `ProjMat` → Iris의 모델뷰/투영
+  - `Sampler0` → `gtexture`, `Sampler2` → `lightmap`
+  - `GameTime` → 자체 등록 uniform `si_GameTime` (바닐라와 같은 정의라야 애니메이션이 맞는다)
+  - `ColorModulator` → 자체 uniform 또는 Iris 대응값
+- 리소스팩 쪽 전역 심볼(함수, 상수, 구조체)은 전부 `si_` 접두사로 바꿔서 셰이더팩 심볼과 충돌하지 않게 한다.
+- **새 uniform은 Iris uniform 시스템에 등록해야 한다.** Vulkan 2단계는 등록된 uniform만 UBO/push constant로 내린다.
+
+### 3.4 VariantCompiler + PipelineSwapper
+- `VariantKey = (RenderPipeline, ShaderKey)`. 그림자 패스가 있으면 `SHADOW_*` 키 변형도 만든다.
+  `VS_INPUT`(정점 이동) 효과가 있으면 그림자도 같이 움직여야 하기 때문이다.
+- 생성: 셰이더팩의 `ProgramSource` 복사본에 효과를 주입한 뒤 `ShaderCreator.create(...)`를 재사용한다.
+  Iris의 폴백 프로그램 해석(gbuffers_entities 없음 → textured_lit …)을 그대로 따르고, 합성된 폴백(`createFallback`)에도 대응한다.
+- 바꿔 끼우기: `getCompiledPipelineNullable` RETURN mixin. **Iris보다 나중에 실행**(낮은 priority)되도록 해서,
+  Iris가 고른 키를 그대로 받아 변형이 있을 때만 교체한다. 손(hand) 렌더처럼 실행 중에 키가 바뀌는 경우도 그대로 따라간다.
+- 셰이더팩 로드나 리소스 리로드 때 변형 맵을 다시 만든다(`Iris.reload()` 이벤트 연동).
+
+## 4. OpenGL / Vulkan 호환
+
+- 주입은 **Iris 1단계 입력(GLSL 원문)** 에서만 한다. SPIR-V, descriptor, push constant는 Iris 2단계와 renderpearl 백엔드가 처리한다.
+  → 모드 코드에 백엔드별 분기가 거의 없다.
+- 백엔드에 따라 신경 쓸 점:
+  - Vulkan: 느슨한 uniform을 쓰면 안 된다. 새 uniform은 반드시 등록하고, 샘플러는 Iris sampler heap에 등록된 것만 쓴다.
+  - `layout(location)`이 충돌하지 않게 한다. 추가 varying의 location은 Iris `LayoutTransformer`가 다시 배정하게 둔다.
+  - 백엔드 확인은 `GpuDevice.getDeviceInfo().backendName()`(Iris `GraphicsBackend`와 같은 방식)으로 한다.
+
+## 5. 성능 (ShaderLink와 비교)
+
+| 항목 | ShaderLink | ShaderInsert B안 |
+|---|---|---|
+| 추가 렌더 패스 | 있음 | **없음** |
+| 추가 드로우콜 | 있음 | **없음** |
+| 셰이더 중복 작성 | 전체 재작성 | 효과 diff만 주입 |
+| 런타임 비용 | 패스 비용 + 정점 재처리 | 주입된 ALU 몇 줄 |
+| 컴파일 | — | 셰이더팩 로드 때 1회 (Iris 변환 캐시 + Vulkan 파이프라인 캐시) |
+| 영향 범위 | — | 리소스팩이 실제로 바꾼 파이프라인의 변형만. 나머지는 Iris 원본 그대로 |
+
+- 변형 수의 상한은 덮어쓴 파이프라인 수 × 그 파이프라인이 갈 수 있는 키 수(보통 3~4) + 그림자다.
+  일반적인 리소스팩에서는 수십 개 이하다.
+- 분석 결과는 `hash(리소스팩 셰이더, 바닐라 셰이더, 셰이더팩 프로그램, Iris 버전, 백엔드)`를 키로 디스크에 캐시해서
+  재시작할 때 분석 비용을 없앤다.
+- 런타임 분기를 쓰지 않는다. define 특수화와 변형 분리로 컴파일 시점에 정한다.
+
+## 6. 실패 처리
+- 변형마다 따로 시도한다: 파싱 검증 → 주입 → Iris 변환 → 백엔드 컴파일.
+  어느 단계에서든 실패하면 **그 변형만 버리고 Iris 원본을 쓴다**. 오류 소스는 덤프한다(Iris `ShaderPrinter`와 같은 방식).
+- Iris 내부 mixin 대상이 없으면 모드 기능 전체를 끄고 경고만 띄운다. 게임이 크래시 나면 안 된다.
+
+## 7. 범위 밖 / 한계
+- **Sodium 지형**(`terrain.*`): Sodium은 원래 자체 청크 셰이더를 쓴다. 이후 확장 후보로 두고 같은 방식(gbuffers_terrain)을 적용한다.
+- **GUI 아이템과 HUD**: Iris가 덮어쓰지 않으므로 이미 리소스팩 셰이더로 동작한다(대상 아님).
+- 바닐라 조명이나 안개 **결과값 자체**에 의존하는 효과(예: `lightMapColor`를 읽어 판정): 셰이더팩에서는 의미가 다르다.
+  근사 매핑을 쓰거나 매니페스트로 처리한다.
+- `post/` 셰이더(포스트 효과)는 별도 문제다.
+- clip 공간을 직접 조작하는 트릭은 `VS_CLIP_OVERRIDE`로만 지원하고, 품질은 보장하지 않는다.
+
+## 8. 마일스톤
+1. Gradle(Kotlin DSL), Fabric Loom, Java 25 골격. Iris와 Sodium 26.4는 `modCompileOnly` + 런타임 dev 의존성으로 둔다.
+2. PipelineSwapper 뼈대: 특정 파이프라인 하나(`ENTITY_CUTOUT`)를 수동으로 만든 변형으로 바꿔서 GL과 Vulkan 둘 다 동작하는지 확인.
+3. 수동 매니페스트 기반 `VS_INPUT`과 `FS_ALBEDO` 주입 (자동 diff 없이).
+4. EffectExtractor 자동 diff + 디스크 캐시.
+5. 그림자 변형, 손(hand) 키, 폴백 프로그램 대응.
+6. 대표 리소스팩과 셰이더팩(Complementary, BSL 등) 조합으로 호환성 매트릭스 테스트.
