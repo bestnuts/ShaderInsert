@@ -6,6 +6,9 @@ import com.bestnuts.shaderinsert.poc.PocConfig;
 import com.bestnuts.shaderinsert.poc.PocDebug;
 import com.bestnuts.shaderinsert.poc.PocInjector;
 import com.bestnuts.shaderinsert.resource.EffectCatalog;
+import com.bestnuts.shaderinsert.resource.ResourceScanner;
+import com.bestnuts.shaderinsert.resource.ShaderScanResult;
+import net.irisshaders.iris.Iris;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
 import net.irisshaders.iris.pipeline.IrisRenderingPipeline;
 import net.irisshaders.iris.pipeline.programs.ExtendedShader;
@@ -39,6 +42,8 @@ import java.util.Set;
 public final class VariantManager {
 	private static final Map<IrisRenderingPipeline, Map<ShaderKey, ShaderRecipe>> RECIPES = new IdentityHashMap<>();
 	private static final Map<IrisRenderingPipeline, Map<VariantKey, ExtendedShader>> VARIANTS = new IdentityHashMap<>();
+	/** 변형을 만들 때 쓴 리소스 스캔 결과. 리소스 리로드 뒤 달라졌으면 파이프라인을 다시 만든다. */
+	private static final Map<IrisRenderingPipeline, ShaderScanResult> BUILT_WITH = new IdentityHashMap<>();
 
 	/** replay 중에는 기록 mixin이 다시 불려도 레시피(원본 소스)를 덮어쓰지 않는다. */
 	private static boolean replaying;
@@ -61,6 +66,7 @@ public final class VariantManager {
 	}
 
 	public static void buildVariants(IrisRenderingPipeline iris) {
+		BUILT_WITH.put(iris, ResourceScanner.latest());
 		logEffects(iris);
 		Map<VariantKey, ExtendedShader> variants = new LinkedHashMap<>();
 		IrisPipelinesInvoker.shaderinsert$forEachMapping(iris, (pipeline, key) -> {
@@ -224,6 +230,28 @@ public final class VariantManager {
 			variants.values().forEach(ExtendedShader::close);
 		}
 		RECIPES.remove(iris);
+		BUILT_WITH.remove(iris);
 	}
 
+	/**
+	 * 살아 있는 셰이더팩 파이프라인 중 하나라도 지금과 다른 리소스팩 셰이더로 변형을 만들었으면 Iris 파이프라인을 버린다.
+	 * Iris가 다음 프레임에 파이프라인을 다시 만들면서 {@link #buildVariants}가 새 스캔 결과로 다시 실행된다.
+	 * 서버 리소스팩처럼 셰이더팩보다 늦게 적용되는 리소스팩을 반영하려면 필요하다.
+	 */
+	public static void rebuildIfStale(ShaderScanResult scan) {
+		boolean stale = BUILT_WITH.values().stream().anyMatch(built -> !sameShaders(built, scan));
+		if (!stale) {
+			return;
+		}
+		ShaderInsertClient.LOGGER.info("Resource pack shaders changed since the shaderpack pipeline was built; rebuilding it");
+		try {
+			Iris.getPipelineManager().destroyPipeline();
+		} catch (RuntimeException e) {
+			ShaderInsertClient.LOGGER.error("Could not rebuild the shaderpack pipeline; resource pack effects stay as before", e);
+		}
+	}
+
+	private static boolean sameShaders(ShaderScanResult a, ShaderScanResult b) {
+		return a == b || a.overrides().equals(b.overrides()) && a.includes().equals(b.includes());
+	}
 }
