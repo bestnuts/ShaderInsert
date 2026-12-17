@@ -154,6 +154,7 @@ public final class SymbolMapper {
 	private static final String ALBEDO_SAMPLER = "Sampler0";
 
 	private static final Pattern IDENTIFIER = Pattern.compile("\\b[A-Za-z_][A-Za-z0-9_]*\\b");
+	private static final Pattern STRUCT_OPEN = Pattern.compile("\\bstruct\\s+\\w+\\s*\\{");
 
 	/**
 	 * @param vertexSampler   셰이더팩 버텍스 단계의 블록 텍스처 이름. 선언이 없으면 주입기가 이 이름으로 선언한다
@@ -184,9 +185,8 @@ public final class SymbolMapper {
 		}
 		List<String> unsupported = new ArrayList<>();
 		Set<String> declared = new LinkedHashSet<>();
-		Set<String> fields = new LinkedHashSet<>();
-		declaredNames(effects.vertex(), "vertex", declared, fields, unsupported);
-		declaredNames(effects.fragment(), "fragment", declared, fields, unsupported);
+		declaredNames(effects.vertex(), "vertex", declared, unsupported);
+		declaredNames(effects.fragment(), "fragment", declared, unsupported);
 
 		Map<String, String> vertexNames = new HashMap<>();
 		Map<String, String> fragmentNames = new HashMap<>();
@@ -203,12 +203,6 @@ public final class SymbolMapper {
 			}
 			varyings.add(new MappedVarying(name, varying.qualifiers(), varying.type(), varying.array()));
 		}
-		for (String field : fields) {
-			if (vertexNames.containsKey(field) || fragmentNames.containsKey(field)) {
-				unsupported.add("struct field " + field + " has the same name as a renamed symbol");
-			}
-		}
-
 		MappedStage vertex = stage(effects.vertex(), "vertex", true, vertexSampler, vertexNames, declared, unsupported, shadow,
 			zeroToOne);
 		MappedStage fragment = stage(effects.fragment(), "fragment", false, fragmentSampler, fragmentNames, declared,
@@ -283,7 +277,7 @@ public final class SymbolMapper {
 	/**
 	 * 효과가 선언한 이름을 모은다. 전역 선언 중 uniform, in, out, buffer는 새 자원이라 등록 없이 쓸 수 없으므로 미지원으로 남긴다.
 	 */
-	private static void declaredNames(StageEffects stage, String label, Set<String> declared, Set<String> fields,
+	private static void declaredNames(StageEffects stage, String label, Set<String> declared,
 									  List<String> unsupported) {
 		if (stage.isEmpty()) {
 			return;
@@ -325,9 +319,6 @@ public final class SymbolMapper {
 				declared.add(struct.getName().getName());
 			}
 		}
-		for (StructDeclarator field : nodes(root, StructDeclarator.class)) {
-			fields.add(field.getName().getName());
-		}
 		for (StorageQualifier qualifier : nodes(root, StorageQualifier.class)) {
 			if (qualifier.hasAncestor(FunctionParameter.class) || qualifier.hasAncestor(FunctionDefinition.class)
 				|| !qualifier.hasAncestor(DeclarationExternalDeclaration.class)) {
@@ -356,15 +347,43 @@ public final class SymbolMapper {
 	static String rename(String text, Map<String, String> names) {
 		Matcher matcher = IDENTIFIER.matcher(text);
 		StringBuilder out = new StringBuilder();
+		List<int[]> structBodies = structBodies(text);
 		while (matcher.find()) {
 			String replacement = names.get(matcher.group());
-			if (replacement == null || afterDot(text, matcher.start())) {
+			if (replacement == null || afterDot(text, matcher.start())
+				|| isFieldDeclarator(text, matcher.start(), matcher.end(), structBodies)) {
 				continue;
 			}
 			matcher.appendReplacement(out, Matcher.quoteReplacement(replacement));
 		}
 		matcher.appendTail(out);
 		return out.toString();
+	}
+
+	/** {@code struct 이름 { ... }} 본문의 범위들. 필드 이름은 멤버 접근({@code a.b})과 맞아야 하므로 바꾸지 않는다 */
+	private static List<int[]> structBodies(String text) {
+		List<int[]> bodies = new ArrayList<>();
+		Matcher matcher = STRUCT_OPEN.matcher(text);
+		while (matcher.find()) {
+			int close = text.indexOf('}', matcher.end());
+			if (close > 0) {
+				bodies.add(new int[] {matcher.end(), close});
+			}
+		}
+		return bodies;
+	}
+
+	private static boolean isFieldDeclarator(String text, int start, int end, List<int[]> structBodies) {
+		for (int[] body : structBodies) {
+			if (start >= body[0] && end <= body[1]) {
+				int next = end;
+				while (next < text.length() && Character.isWhitespace(text.charAt(next))) {
+					next++;
+				}
+				return next < text.length() && (text.charAt(next) == ';' || text.charAt(next) == ',' || text.charAt(next) == '[');
+			}
+		}
+		return false;
 	}
 
 	private static boolean afterDot(String text, int index) {

@@ -148,4 +148,20 @@ class SymbolMapperTest {
 		assertTrue(shadow.vertex().prologue().isEmpty(), shadow.vertex().prologue().toString());
 		assertTrue(shadow.vertex().epilogue().isEmpty());
 	}
+
+	@Test
+	void structFieldsKeepTheirNamesWhenAVaryingHasTheSameName() {
+		// 서버 팩 item: 효과 구조체 필드 이름이 varying 이름(color)과 같다. 필드 접근(data.color)과 정의가 같이 남아야 한다.
+		StageEffects vertex = stage(List.of("struct Data { vec4 color; vec2 uv[2], extra; };"),
+			List.of("color = Color;", "{ Data data; data.color = Color; color = data.color; }"), Map.of(), null,
+			List.of("Color"), Hook.VS_VARYING);
+		ProgramEffects effects = new ProgramEffects(vertex, StageEffects.EMPTY,
+			List.of(new Varying("color", null, "", "vec4", "", true)), List.of(), List.of());
+
+		SymbolMapper.Mapped mapped = SymbolMapper.map(effects, "gtexture", "gtexture");
+
+		assertTrue(mapped.ok(), mapped.unsupported().toString());
+		assertEquals(List.of("struct si_Data { vec4 color; vec2 uv[2], extra; };"), mapped.vertex().globals());
+		assertEquals("{ si_Data si_data; si_data.color = gl_Color; si_color = si_data.color; }", mapped.vertex().prologue().get(1));
+	}
 }

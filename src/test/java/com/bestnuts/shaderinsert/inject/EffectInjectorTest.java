@@ -170,4 +170,25 @@ class EffectInjectorTest {
 			}
 			"""), out);
 	}
+
+	@Test
+	void vertexColorInputIsReplacedInTheShaderpack() throws Exception {
+		String pack = """
+			#version 120
+			varying vec4 tint;
+			void main() {
+				tint = gl_Color;
+				gl_Position = ftransform();
+			}
+			""";
+		MappedStage stage = new MappedStage(List.of(), List.of("vec4 si_tint = gl_Color * 0.5;"), Map.of("Color", "si_tint"),
+			null, EnumSet.of(Hook.VS_INPUT), false);
+
+		String out = EffectInjector.vertex(pack, stage, List.of(), false).source();
+
+		assertTrue(out.contains("vec4 si_in_Color;"), out);
+		assertTrue(out.contains("tint = si_in_Color;"), out);
+		// 효과 코드는 원래 정점 색을 읽는다.
+		assertTrue(out.contains("    vec4 si_tint = gl_Color * 0.5;\n    si_in_Color = si_tint;\n"), out);
+	}
 }

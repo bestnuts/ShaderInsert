@@ -424,4 +424,102 @@ class EffectExtractorTest {
 		assertTrue(vertex.hooks().contains(Hook.VS_CLIP), vertex.hooks().toString());
 		assertEquals(Set.of("Position", "ProjMat", "ModelViewMat"), vertex.externals());
 	}
+
+	private static final String TINT_VANILLA_VERTEX = """
+		#version 330
+		layout(std140) uniform Projection { mat4 ProjMat; };
+		layout(std140) uniform DynamicTransforms { mat4 ModelViewMat; vec4 ColorModulator; };
+		layout(location = 0) in vec3 Position;
+		layout(location = 1) in vec4 Color;
+		layout(location = 2) in vec2 UV0;
+		layout(location = 0) out vec4 vertexColor;
+		layout(location = 1) out vec2 texCoord0;
+		void main() {
+		    gl_Position = ProjMat * ModelViewMat * vec4(Position, 1.0);
+		    vertexColor = Color;
+		    texCoord0 = UV0;
+		}
+		""";
+
+	private static final String TINT_VANILLA_FRAGMENT = """
+		#version 330
+		uniform sampler2D Sampler0;
+		layout(std140) uniform DynamicTransforms { mat4 ModelViewMat; vec4 ColorModulator; };
+		layout(location = 0) in vec4 vertexColor;
+		layout(location = 1) in vec2 texCoord0;
+		layout(location = 0) out vec4 fragColor;
+		void main() {
+		    vec4 color = texture(Sampler0, texCoord0) * vertexColor * ColorModulator;
+		    fragColor = color;
+		}
+		""";
+
+	/** 서버 팩 item처럼 정점 색 표식을 팔레트 색으로 바꾸고 텍스처를 곱하는 함수. 지역 변수가 varying 이름을 가린다. */
+	private static final String TINT_PACK_FRAGMENT = """
+		#version 330
+		uniform sampler2D Sampler0;
+		layout(std140) uniform DynamicTransforms { mat4 ModelViewMat; vec4 ColorModulator; };
+		layout(location = 0) in vec4 color;
+		layout(location = 1) in vec2 uv;
+		layout(location = 0) out vec4 fragColor;
+		struct Data { vec4 color; vec2 uv; };
+		vec4 tinted() {
+		    vec4 texColor = texture(Sampler0, uv);
+		    Data data;
+		    data.uv = uv;
+		    data.color = color;
+		    vec4 color = data.color;
+		    ivec3 rgb = ivec3(floor(data.color.rgb * 255.0 + 0.5));
+		    if (rgb.b == 0 && rgb.r >= 250) {
+		        switch (rgb.r) {
+		            case 250: color.rgb = vec3(179.0, 68.0, 108.0); break;
+		        }
+		        color.rgb /= 255.0;
+		    }
+		    color *= texColor * ColorModulator;
+		    if (rgb.g == 254) {
+		        color.rgb = vec3(gl_FragCoord.x);
+		    }
+		    return color;
+		}
+		void main() {
+		    vec4 color = tinted();
+		    fragColor = color;
+		}
+		""";
+
+	private static final String TINT_PACK_VERTEX = TINT_VANILLA_VERTEX
+		.replace("out vec4 vertexColor;", "out vec4 color;")
+		.replace("out vec2 texCoord0;", "out vec2 uv;")
+		.replace("vertexColor = Color;", "color = Color;")
+		.replace("texCoord0 = UV0;", "uv = UV0;");
+
+	@Test
+	void vertexColorPaletteInAFragmentHelperMovesToTheVertexColorInput() throws Exception {
+		ProgramEffects effects = EffectExtractor.extract(TINT_VANILLA_VERTEX, TINT_PACK_VERTEX, TINT_VANILLA_FRAGMENT,
+			TINT_PACK_FRAGMENT);
+
+		StageEffects vertex = effects.vertex();
+		assertTrue(vertex.hooks().contains(Hook.VS_INPUT), vertex.hooks().toString());
+		assertEquals("shaderinsertTint", vertex.inputReplacements().get("Color"));
+		assertEquals("vec4 shaderinsertTint;", vertex.prologue().get(0));
+		String block = vertex.prologue().get(1);
+		// 가리기 전의 varying은 정점 입력으로, 가린 지역 변수는 다른 이름으로 바뀐다. 텍스처 이후 계산과 uv 복사는 옮기지 않는다.
+		assertTrue(block.contains("data.color = Color;"), block);
+		assertTrue(block.contains("vec4 shaderinsertTint_color = data.color;"), block);
+		assertTrue(block.contains("case 250: shaderinsertTint_color.rgb = vec3(179.0f, 68.0f, 108.0f);"), block);
+		assertTrue(block.endsWith("shaderinsertTint = shaderinsertTint_color; }"), block);
+		assertFalse(block.contains("texColor") || block.contains("gl_FragCoord") || block.contains("data.uv"), block);
+		assertTrue(vertex.globals().stream().anyMatch(global -> global.startsWith("struct Data")), vertex.globals().toString());
+	}
+
+	@Test
+	void tintThatReadsFragmentOnlyValuesStaysInTheFragment() throws Exception {
+		String fragment = TINT_PACK_FRAGMENT.replace("if (rgb.b == 0 && rgb.r >= 250) {",
+			"if (rgb.b == 0 && gl_FragCoord.x > 0.5) {");
+
+		ProgramEffects effects = EffectExtractor.extract(TINT_VANILLA_VERTEX, TINT_PACK_VERTEX, TINT_VANILLA_FRAGMENT, fragment);
+
+		assertFalse(effects.vertex().inputReplacements().containsKey("Color"), effects.vertex().toString());
+	}
 }

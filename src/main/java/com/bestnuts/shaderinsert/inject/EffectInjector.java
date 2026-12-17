@@ -72,7 +72,10 @@ public final class EffectInjector {
 			new InputSlot("vaPosition", "si_in_Position", "vec3", "R")),
 		"UV0", List.of(
 			new InputSlot("gl_MultiTexCoord0", "si_in_MultiTexCoord0", "vec4", "vec4(R, 0.0, 1.0)"),
-			new InputSlot("vaUV0", "si_in_UV0", "vec2", "R")));
+			new InputSlot("vaUV0", "si_in_UV0", "vec2", "R")),
+		"Color", List.of(
+			new InputSlot("gl_Color", "si_in_Color", "vec4", "R"),
+			new InputSlot("vaColor", "si_in_vaColor", "vec4", "R")));
 
 	/** 이 단계에서 셰이더팩이 선언한 블록 텍스처 이름. 없으면 null */
 	public static @Nullable String albedoSampler(String source) {

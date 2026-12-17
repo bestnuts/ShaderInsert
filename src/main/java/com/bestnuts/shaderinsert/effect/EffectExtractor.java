@@ -96,6 +96,15 @@ public final class EffectExtractor {
 		"(?:\\d+\\.\\d*|\\.\\d+|\\d+(?=[eE][+-]?\\d))(?:[eE][+-]?\\d+)?[fF]?(?:[lL][fF])?"
 			+ "|0[xX][0-9a-fA-F]+[uU]?|\\d+[uU]?|[A-Za-z_]\\w*|\\S");
 	private static final String CLIP = "gl_Position";
+	private static final String VERTEX_COLOR = "Color";
+	/** 버텍스로 옮긴 틴트를 담는 지역 변수. SymbolMapper가 {@code si_} 접두사를 붙인다 */
+	private static final String TINT = "shaderinsertTint";
+	private static final Pattern COLOR_COPY = Pattern.compile("(\\w+) = Color;");
+	private static final Pattern NO_ARGUMENT_CALL = Pattern.compile("(?:vec4 )?\\w+ = (\\w+)\\(\\);");
+	private static final Pattern MULTIPLY = Pattern.compile("(\\w+) \\*= .*;");
+	/** 프래그먼트 단계에서만 뜻이 있는 내장 이름과 함수 */
+	private static final Set<String> FRAGMENT_ONLY = Set.of("gl_FragCoord", "gl_FrontFacing", "gl_PointCoord", "dFdx", "dFdy",
+		"fwidth", "texture", "textureLod", "textureBias", "textureGrad", "texelFetch", "textureSize", "discard");
 	/** 정점 텍스처 좌표를 그대로 출력에 옮기는 문장 */
 	private static final Pattern UV_COPY = Pattern.compile("(\\w+) = UV0;");
 	private static final Pattern LOCATION = Pattern.compile("location\\s*=\\s*(\\d+)");
@@ -140,6 +149,8 @@ public final class EffectExtractor {
 
 		/** {@link Hook#VS_CLIP}을 찾는다 */
 		private final boolean clip;
+		/** 프래그먼트에서 버텍스로 옮긴 틴트 계산. 없으면 null */
+		private @Nullable Tint tint;
 
 		Analysis(Unit vanillaVertex, Unit packVertex, Unit vanillaFragment, Unit packFragment, List<String> folded, boolean clip) {
 			this.clip = clip;
@@ -211,8 +222,9 @@ public final class EffectExtractor {
 					!vanillaVertex.outputs.containsKey(name)));
 			}
 
+			tint = tint();
 			Set<Hook> vertexHooks = EnumSet.noneOf(Hook.class);
-			if (!vertex.inputReplacements.isEmpty()) {
+			if (!vertex.inputReplacements.isEmpty() || tint != null) {
 				vertexHooks.add(Hook.VS_INPUT);
 			}
 			if (!varyings.isEmpty()) {
@@ -459,15 +471,194 @@ public final class EffectExtractor {
 			return "unused local";
 		}
 
+		/**
+		 * 프래그먼트 {@code main()}이 부르는 매개변수 없는 함수가 텍스처를 곱하기 전에 정점 색만으로 새 틴트를 계산하면(서버 팩 item의
+		 * 팔레트 색), 그 계산을 버텍스로 옮겨 정점 입력 {@code Color}를 바꾼다. 셰이더팩도 텍스처에 정점 색을 곱하므로 같은 결과가 된다.
+		 * 정점 색은 사각형 안에서 같다고 보고 정점마다 계산한다. 조건을 하나라도 벗어나면 null(옮기지 않는다).
+		 */
+		private @Nullable Tint tint() {
+			// 1. 정점 Color를 그대로 복사하는 varying(프래그먼트 쪽 이름)
+			Set<String> tintInputs = new HashSet<>();
+			for (Stmt statement : packVertex.main) {
+				Matcher copy = COLOR_COPY.matcher(statement.text);
+				if (!copy.matches() || !packVertex.outputs.containsKey(copy.group(1))) {
+					continue;
+				}
+				String output = copy.group(1);
+				if (packVertex.main.stream().filter(other -> other.writes.contains(output)).count() != 1) {
+					continue;
+				}
+				for (Io in : packFragment.inputs.values()) {
+					Io out = packVertex.findOutput(in);
+					if (out != null && out.name.equals(output)) {
+						tintInputs.add(in.name);
+					}
+				}
+			}
+			if (tintInputs.isEmpty()) {
+				return null;
+			}
+			for (Stmt call : packFragment.main) {
+				Matcher matcher = NO_ARGUMENT_CALL.matcher(call.text);
+				FunctionDefinition function = matcher.matches() ? packFragment.functions.get(matcher.group(1)) : null;
+				if (function == null || !function.getFunctionPrototype().getParameters().isEmpty()) {
+					continue;
+				}
+				Tint found = tintIn(function, tintInputs);
+				if (found != null) {
+					return found;
+				}
+			}
+			return null;
+		}
+
+		private @Nullable Tint tintIn(FunctionDefinition function, Set<String> tintInputs) {
+			List<Stmt> body = new ArrayList<>();
+			for (Statement statement : function.getBody().getStatements()) {
+				body.add(new Stmt(statement, packFragment.outParameters, Map.of()));
+			}
+			// 2. 텍스처 값을 담은 변수와, 그 값을 틴트에 곱하는 첫 문장 {@code c *= ...}
+			Set<String> textureValues = new HashSet<>();
+			int multiply = -1;
+			String tint = null;
+			for (int i = 0; i < body.size() && multiply < 0; i++) {
+				Stmt statement = body.get(i);
+				if (statement.tokens.stream().anyMatch(TEXTURE_FUNCTIONS::contains)) {
+					textureValues.addAll(statement.defines());
+					continue;
+				}
+				Matcher matcher = MULTIPLY.matcher(statement.text);
+				if (matcher.matches() && !intersect(statement.reads, textureValues).isEmpty()) {
+					multiply = i;
+					tint = matcher.group(1);
+				}
+			}
+			if (multiply < 0 || !body.get(body.size() - 1).text.equals("return " + tint + ";")) {
+				return null;
+			}
+			// 3. 곱하기 전까지 틴트 값을 만드는 문장만 거꾸로 따라간다. 구조체 필드(a.b)는 따로 본다.
+			Set<String> needed = new HashSet<>(Set.of(tint));
+			Deque<Stmt> kept = new ArrayDeque<>();
+			for (int i = multiply - 1; i >= 0; i--) {
+				Stmt statement = body.get(i);
+				FieldAccess access = FieldAccess.of(statement);
+				boolean relevant = access.writes.stream().anyMatch(write -> needed.stream().anyMatch(n -> overlaps(write, n)))
+					|| statement.declares.stream().anyMatch(d -> needed.contains("@" + d)
+					|| needed.stream().anyMatch(n -> overlaps(d, n)));
+				if (!relevant) {
+					continue;
+				}
+				if (statement.returns || statement.tokens.contains("discard")) {
+					return null;
+				}
+				kept.addFirst(statement);
+				for (String killed : access.kills) {
+					needed.removeIf(n -> n.equals(killed) || n.startsWith(killed + "."));
+				}
+				for (String declared : statement.declares) {
+					needed.removeIf(n -> n.equals(declared) || n.startsWith(declared + ".") || n.equals("@" + declared));
+				}
+				needed.addAll(access.reads);
+				for (String write : access.writes) {
+					if (!statement.declares.contains(root(write))) {
+						needed.add("@" + root(write));
+					}
+				}
+			}
+			// 4. 틴트를 실제로 바꾸는 문장이 있어야 하고, 프래그먼트에서만 쓸 수 있는 값은 읽지 않아야 한다.
+			String result = tint;
+			if (kept.stream().noneMatch(statement -> statement.writes.contains(result))
+				|| kept.stream().noneMatch(statement -> statement.declares.contains(result))) {
+				return null;
+			}
+			// 옮길 문장이 읽는 이름(필드와 스위즐 제외, 선언 타입 포함) 중 그 안에서 선언하지 않은 것
+			Set<String> free = new HashSet<>();
+			Set<String> locallyDeclared = new HashSet<>();
+			for (Stmt statement : kept) {
+				List<String> tokens = statement.tokens;
+				for (int i = 0; i < tokens.size(); i++) {
+					if (isIdentifier(tokens.get(i)) && (i == 0 || !tokens.get(i - 1).equals("."))) {
+						free.add(tokens.get(i));
+					}
+				}
+				locallyDeclared.addAll(statement.declares);
+			}
+			free.removeAll(locallyDeclared);
+			needed.forEach(n -> free.add(root(n.startsWith("@") ? n.substring(1) : n)));
+			free.removeAll(locallyDeclared);
+			Set<String> forbidden = new HashSet<>(packFragment.inputs.keySet());
+			forbidden.addAll(packFragment.uniforms);
+			forbidden.addAll(FRAGMENT_ONLY);
+			forbidden.removeAll(tintInputs);
+			Closure closure = withGlobals(packFragment, free);
+			// 구조체 멤버 이름은 읽는 값이 아니므로 함수와 상수가 읽는 이름만 본다.
+			Set<String> used = new HashSet<>(free);
+			closure.globals().stream().filter(global -> !global.key.startsWith("struct "))
+				.forEach(global -> used.addAll(global.identifiers()));
+			if (!intersect(used, forbidden).isEmpty()
+				|| kept.stream().anyMatch(statement -> statement.tokens.stream().anyMatch(FRAGMENT_ONLY::contains))) {
+				return null;
+			}
+			// 5. 버텍스 코드: 지역 변수가 가리기 전의 틴트 varying은 정점 입력 Color로 바꿔 블록 하나로 넣는다.
+			List<String> globals = new ArrayList<>();
+			for (Global global : packFragment.globals.values()) {
+				if (!closure.globals().contains(global)) {
+					continue;
+				}
+				Global same = packVertex.globals.get(global.key);
+				if (same == null) {
+					globals.add(global.text);
+				} else if (!same.tokens().equals(global.tokens())) {
+					return null;
+				}
+			}
+			// 같은 이름의 지역 변수가 varying을 가리면 그 뒤로는 지역 변수를 다른 이름으로 바꾼다(선언문의 초기값은 아직 varying이다).
+			Map<String, String> names = new HashMap<>();
+			tintInputs.forEach(input -> names.put(input, VERTEX_COLOR));
+			StringBuilder block = new StringBuilder("{");
+			for (Stmt statement : kept) {
+				Map<String, String> locals = new HashMap<>();
+				for (String declared : statement.declares) {
+					if (tintInputs.contains(declared)) {
+						locals.put(declared, TINT + "_" + declared);
+					}
+				}
+				int equals = statement.text.indexOf('=');
+				if (locals.isEmpty() || equals < 0) {
+					names.putAll(locals);
+					block.append(' ').append(SymbolMapper.rename(statement.text, names));
+				} else {
+					block.append(' ').append(SymbolMapper.rename(statement.text.substring(0, equals), locals))
+						.append(SymbolMapper.rename(statement.text.substring(equals), names));
+					names.putAll(locals);
+				}
+			}
+			block.append(' ').append(TINT).append(" = ").append(SymbolMapper.rename(tint, names)).append("; }");
+			Set<String> reads = new HashSet<>(free);
+			reads.removeAll(tintInputs);
+			reads.add(VERTEX_COLOR);
+			return new Tint(List.of("vec4 " + TINT + ";", block.toString()), TINT, List.copyOf(globals), Set.copyOf(reads));
+		}
+
 		private StageEffects stage(Unit pack, Kept kept, Set<Hook> hooks, boolean vertex) {
-			if (kept.statements.isEmpty() && kept.inputReplacements.isEmpty()) {
+			Tint tint = vertex ? this.tint : null;
+			if (kept.statements.isEmpty() && kept.inputReplacements.isEmpty() && tint == null) {
 				return StageEffects.EMPTY;
 			}
 			Set<String> reads = new HashSet<>();
+			Map<String, String> inputs = new LinkedHashMap<>(kept.inputReplacements);
+			List<String> prologue = new ArrayList<>();
+			List<String> foreign = new ArrayList<>();
+			if (tint != null) {
+				reads.addAll(tint.reads());
+				prologue.addAll(tint.prologue());
+				foreign.addAll(tint.globals());
+				inputs.put(VERTEX_COLOR, tint.result());
+			}
 			for (Stmt statement : kept.statements) {
 				reads.addAll(statement.reads);
 			}
-			reads.addAll(kept.inputReplacements.keySet());
+			reads.addAll(inputs.keySet());
 			if (kept.clipDefault != null) {
 				tokens(kept.clipDefault).stream().filter(EffectExtractor::isIdentifier).forEach(reads::add);
 			}
@@ -488,10 +679,10 @@ public final class EffectExtractor {
 					}
 				}
 			}
-			return new StageEffects(
-				pack.globals.values().stream().filter(globals::contains).map(g -> g.text).toList(),
-				kept.statements.stream().map(s -> s.text).toList(),
-				Map.copyOf(kept.inputReplacements), kept.uvReplacement, Set.copyOf(externals), Set.copyOf(hooks), kept.clipDefault);
+			kept.statements.forEach(statement -> prologue.add(statement.text));
+			pack.globals.values().stream().filter(globals::contains).map(g -> g.text).forEach(foreign::add);
+			return new StageEffects(List.copyOf(foreign), List.copyOf(prologue), Map.copyOf(inputs), kept.uvReplacement,
+				Set.copyOf(externals), Set.copyOf(hooks), kept.clipDefault);
 		}
 
 		/** 효과 코드가 읽는 이름에, 그 코드가 부르는 전역 함수, 상수, 구조체와 그것들이 읽는 이름을 고정점까지 더한다. */
@@ -549,6 +740,60 @@ public final class EffectExtractor {
 				.count();
 			return uses > 0 && uses == coordinates;
 		}
+	}
+
+	/** 버텍스로 옮긴 틴트 계산: 버텍스 문장, 결과 변수, 필요한 프래그먼트 전역, 읽는 이름 */
+	private record Tint(List<String> prologue, String result, List<String> globals, Set<String> reads) {
+	}
+
+	/**
+	 * 문장이 읽고 쓰는 이름을 구조체 필드 한 단계까지 나눠 본다({@code data.color}). 스위즐도 필드처럼 보이지만
+	 * {@link #overlaps}가 뿌리 이름과 겹치는 것으로 처리한다. {@code kills}는 값을 통째로 덮어쓰는 대상이다.
+	 */
+	private record FieldAccess(Set<String> reads, Set<String> writes, Set<String> kills) {
+		private static final Pattern PLAIN_ASSIGNMENT = Pattern.compile("(\\w+(?:\\.\\w+)?) = (.*);");
+
+		static FieldAccess of(Stmt statement) {
+			Set<String> writes = new LinkedHashSet<>(statement.writes);
+			Set<String> kills = new LinkedHashSet<>();
+			List<String> readTokens = statement.tokens;
+			Matcher plain = PLAIN_ASSIGNMENT.matcher(statement.text);
+			if (statement.node instanceof DeclarationStatement) {
+				int equals = readTokens.indexOf("=");
+				readTokens = equals < 0 ? List.of() : readTokens.subList(equals + 1, readTokens.size());
+			} else if (plain.matches()) {
+				writes.remove(root(plain.group(1)));
+				writes.add(plain.group(1));
+				kills.add(plain.group(1));
+				readTokens = tokens(plain.group(2));
+			}
+			Set<String> reads = new LinkedHashSet<>();
+			for (int i = 0; i < readTokens.size(); i++) {
+				String token = readTokens.get(i);
+				if (!isIdentifier(token) || i > 0 && readTokens.get(i - 1).equals(".")) {
+					continue;
+				}
+				if (i + 2 < readTokens.size() && readTokens.get(i + 1).equals(".") && isIdentifier(readTokens.get(i + 2))) {
+					reads.add(token + "." + readTokens.get(i + 2));
+				} else {
+					reads.add(token);
+				}
+			}
+			return new FieldAccess(reads, writes, kills);
+		}
+	}
+
+	private static String root(String name) {
+		int dot = name.indexOf('.');
+		return dot < 0 ? name : name.substring(0, dot);
+	}
+
+	/** 두 이름(뿌리 또는 뿌리.필드)이 같은 값을 가리킬 수 있는지 */
+	private static boolean overlaps(String a, String b) {
+		if (!root(a).equals(root(b))) {
+			return false;
+		}
+		return a.equals(b) || a.indexOf('.') < 0 || b.indexOf('.') < 0;
 	}
 
 	private record Kept(List<Stmt> statements, Map<String, String> inputReplacements, @Nullable String uvReplacement,
@@ -777,6 +1022,8 @@ public final class EffectExtractor {
 		/** 함수 이름 → out/inout 매개변수 위치 */
 		final Map<String, Set<Integer>> outParameters = new HashMap<>();
 		final List<Stmt> main = new ArrayList<>();
+		/** 본문을 파싱한 사용자 함수 정의. 오버로드된 이름은 null */
+		final Map<String, FunctionDefinition> functions = new HashMap<>();
 		/** 첫 문장이 {@code if (조건) return 상수;}인 함수. 상수 인자로 호출하면 조건을 미리 계산할 수 있다 */
 		final Map<String, Guard> guards = new HashMap<>();
 		/** 매개변수 하나로 정사영 검사만 반환하는 함수(예: {@code bool guiOrtho(mat4 m) { return m[2][3] == 0.0; }}) */
@@ -967,6 +1214,7 @@ public final class EffectExtractor {
 			if (declaration instanceof FunctionDefinition definition) {
 				var prototype = definition.getFunctionPrototype();
 				String name = prototype.getName().getName();
+				functions.put(name, functions.containsKey(name) || isElided(definition) ? null : definition);
 				for (int i = 0; i < prototype.getParameters().size(); i++) {
 					var parameterQualifier = prototype.getParameters().get(i).getType().getTypeQualifier();
 					List<String> qualifiers = parameterQualifier == null ? List.of() : tokens(ASTPrinter.printCompact(parameterQualifier));
