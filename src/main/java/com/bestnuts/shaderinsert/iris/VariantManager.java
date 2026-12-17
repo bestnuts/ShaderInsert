@@ -3,6 +3,8 @@ package com.bestnuts.shaderinsert.iris;
 import com.bestnuts.shaderinsert.ShaderInsertClient;
 import com.bestnuts.shaderinsert.effect.SymbolMapper;
 import com.bestnuts.shaderinsert.inject.EffectInjector;
+import com.bestnuts.shaderinsert.mixin.GlRenderBackendAccessor;
+import com.bestnuts.shaderinsert.mixin.GlShaderBindingsAccessor;
 import com.bestnuts.shaderinsert.mixin.IrisPipelinesInvoker;
 import com.bestnuts.shaderinsert.mixin.ProgramSourceInvoker;
 import com.bestnuts.shaderinsert.mixin.VulkanRenderBackendInvoker;
@@ -16,6 +18,8 @@ import com.bestnuts.shaderinsert.resource.ShaderScanResult;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.systems.RenderSystem;
 import net.irisshaders.iris.Iris;
+import net.irisshaders.iris.opengl.GlRenderBackend;
+import net.irisshaders.iris.opengl.GlShaderBindings;
 import net.irisshaders.iris.pipeline.IrisRenderingPipeline;
 import net.irisshaders.iris.pipeline.programs.ExtendedShader;
 import net.irisshaders.iris.pipeline.programs.ShaderKey;
@@ -32,6 +36,7 @@ import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -321,56 +326,80 @@ public final class VariantManager {
 
 	public static void preparePipelines(IrisRenderingPipeline iris) {
 		forEachVariant(iris, "preparePipelines", (key, shader) -> shader.preparePipelines(key.pipeline()));
-		dropFailedCompiles(iris);
 	}
 
 	/**
-	 * Vulkan은 셰이더를 비동기로 컴파일하고, Iris는 파이프라인 생성 끝에서 모든 작업을 기다린다(finishCompilation).
-	 * 그때 하나라도 실패하면 셰이더팩 전체가 꺼지므로, 그 전에 작업을 기다려 변형 이름으로 실패한 작업만 빼고 그 변형을 버린다.
-	 * Iris 자신의 실패는 그대로 두어 Iris가 처리하게 한다.
+	 * Iris는 셰이더 컴파일 결과를 파이프라인 생성 끝에서 한꺼번에 확인하고(finishCompilation), 하나라도 실패하면 셰이더팩 전체를 끈다.
+	 * Vulkan은 비동기 컴파일 작업을, OpenGL은 링크 결과 확인을 미뤄 둔다. 그 전에 변형 것만 먼저 확인해 실패한 변형을 빼고 버린다.
+	 * Iris 자신의 실패는 그대로 두어 Iris가 처리하게 한다. 백엔드의 finishCompilation 맨 앞에서 부른다(RenderBackendFinishMixin).
+	 * 그때는 파이프라인 생성 중이라 Iris 현재 파이프라인이 아직 없으므로 살아 있는 모든 변형을 본다.
 	 */
-	private static void dropFailedCompiles(IrisRenderingPipeline iris) {
-		Map<VariantKey, ExtendedShader> variants = VARIANTS.get(iris);
-		if (variants == null || variants.isEmpty()
-			|| !(Iris.getRenderBackend() instanceof VulkanRenderBackend backend)) {
-			return;
-		}
+	public static void dropFailedCompiles(Object renderBackend) {
 		Set<String> names = new HashSet<>();
-		variants.values().forEach(shader -> names.add(shader.getName()));
-		Set<CompletableFuture<?>> pending = ((VulkanShaderCacheAccessor) ((VulkanRenderBackendInvoker) backend)
-			.shaderinsert$getShaderCache()).shaderinsert$pending();
-		Set<String> failedNames = new HashSet<>();
-		for (CompletableFuture<?> future : List.copyOf(pending)) {
-			Throwable error;
-			try {
-				future.join();
-				continue;
-			} catch (Throwable t) {
-				error = t;
-			}
-			String failedName = null;
-			for (Throwable cause = error; cause != null && failedName == null; cause = cause.getCause()) {
-				String message = String.valueOf(cause.getMessage());
-				failedName = names.stream().filter(name -> message.contains(name + ".")).findFirst().orElse(null);
-			}
-			if (failedName != null) {
-				pending.remove(future);
-				failedNames.add(failedName);
-				ShaderInsertClient.LOGGER.error("variant '{}' failed to compile; falling back to Iris program", failedName,
-					error);
-			}
-		}
-		if (failedNames.isEmpty()) {
+		VARIANTS.values().forEach(variants -> variants.values().forEach(shader -> names.add(shader.getName())));
+		if (names.isEmpty()) {
 			return;
 		}
+		// 변형 이름 -> 컴파일러 메시지. 한 변형에 실패한 작업이 여럿이어도 한 줄만 남긴다.
+		Map<String, String> failures = new LinkedHashMap<>();
+		int checked = 0;
+		if (renderBackend instanceof VulkanRenderBackend backend) {
+			Set<CompletableFuture<?>> pending = ((VulkanShaderCacheAccessor) ((VulkanRenderBackendInvoker) backend)
+				.shaderinsert$getShaderCache()).shaderinsert$pending();
+			for (CompletableFuture<?> future : List.copyOf(pending)) {
+				checked++;
+				try {
+					future.join();
+				} catch (Throwable error) {
+					String failedName = null;
+					String message = null;
+					for (Throwable cause = error; cause != null && failedName == null; cause = cause.getCause()) {
+						message = String.valueOf(cause.getMessage());
+						failedName = variantNameIn(message, names);
+					}
+					if (failedName != null) {
+						pending.remove(future);
+						failures.putIfAbsent(failedName, message);
+					}
+				}
+			}
+		} else if (renderBackend instanceof GlRenderBackend backend) {
+			Iterator<GlShaderBindings> shaders = ((GlRenderBackendAccessor) backend).shaderinsert$shaders().values()
+				.iterator();
+			while (shaders.hasNext()) {
+				GlShaderBindings shader = shaders.next();
+				String failedName = variantNameIn(((GlShaderBindingsAccessor) shader).shaderinsert$name(), names);
+				if (failedName == null) {
+					continue;
+				}
+				checked++;
+				try {
+					shader.finishCompilation();
+				} catch (RuntimeException error) {
+					// Iris finishCompilation이 실패한 프로그램에 하는 처리와 같다.
+					shaders.remove();
+					shader.close();
+					failures.putIfAbsent(failedName, String.valueOf(error.getMessage()));
+				}
+			}
+		}
+		failures.forEach((name, message) -> ShaderInsertClient.LOGGER.error(
+			"variant '{}' failed to compile; falling back to Iris program: {}", name, message.strip()));
+		ShaderInsertClient.LOGGER.info("Checked {} compile(s) before Iris finishes compilation; {} variant(s) failed", checked,
+			failures.size());
+		if (failures.isEmpty()) {
+			return;
+		}
+		Set<String> failedNames = failures.keySet();
 		Set<ExtendedShader> failed = Collections.newSetFromMap(new IdentityHashMap<>());
-		variants.values().removeIf(shader -> {
+		VARIANTS.values().forEach(variants -> variants.values().removeIf(shader -> {
 			if (failedNames.contains(shader.getName())) {
 				failed.add(shader);
 				return true;
 			}
 			return false;
-		});
+		}));
+		// 공유한 변형은 그 변형을 쓰는 항목이 모두 빠졌을 때만 닫는다(이름이 같으면 모두 빠진다).
 		for (ExtendedShader shader : failed) {
 			try {
 				shader.close();
@@ -405,6 +434,28 @@ public final class VariantManager {
 			failed.forEach(ExtendedShader::close);
 			refreshTargets();
 		}
+	}
+
+	/** text 안에 단어 경계로 나오는 변형 이름. 없으면 null */
+	@Nullable
+	static String variantNameIn(String text, Set<String> names) {
+		for (String name : names) {
+			int at = text.indexOf(name);
+			while (at >= 0) {
+				int end = at + name.length();
+				boolean startOk = at == 0 || !isNameChar(text.charAt(at - 1));
+				boolean endOk = end == text.length() || !isNameChar(text.charAt(end));
+				if (startOk && endOk) {
+					return name;
+				}
+				at = text.indexOf(name, at + 1);
+			}
+		}
+		return null;
+	}
+
+	private static boolean isNameChar(char c) {
+		return Character.isLetterOrDigit(c) || c == '_';
 	}
 
 	@Nullable

@@ -5,10 +5,13 @@
   "package": "com.bestnuts.shaderinsert.mixin",
   "compatibilityLevel": "JAVA_21",
   "client": [
+    "GlRenderBackendAccessor",
+    "GlShaderBindingsAccessor",
     "IrisPipelinesInvoker",
     "IrisPipelinesMixin",
     "IrisRenderingPipelineMixin",
     "ProgramSourceInvoker",
+    "RenderBackendFinishMixin",
     "RenderSystemMixin",
     "ShaderCreatorMixin",
     "ShaderManagerMixin",
