@@ -10,6 +10,7 @@ import net.minecraft.server.packs.resources.ResourceManager;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -25,6 +26,7 @@ public final class ResourceScanner {
 
 	static final String VANILLA_PACK_ID = "vanilla";
 	private static final String SHADER_ROOT = "shaders";
+	private static final String INCLUDE_PREFIX = "shaders/include/";
 	private static final Identifier MANIFEST = Identifier.fromNamespaceAndPath("shaderinsert", "inject.json");
 
 	private static volatile ShaderScanResult latest = ShaderScanResult.EMPTY;
@@ -36,7 +38,9 @@ public final class ResourceScanner {
 
 	public static void scan(ResourceManager resources) {
 		try {
-			ShaderScanResult result = new ShaderScanResult(scanShaders(resources), readManifests(resources));
+			Map<Identifier, List<Resource>> stacks = resources.listResourceStacks(SHADER_ROOT, ResourceScanner::isShaderFile);
+			ShaderScanResult result = new ShaderScanResult(scanShaders(stacks), readIncludes(stacks),
+				readManifests(resources));
 			latest = result;
 			log(result);
 		} catch (RuntimeException e) {
@@ -45,12 +49,11 @@ public final class ResourceScanner {
 		}
 	}
 
-	private static List<ShaderOverride> scanShaders(ResourceManager resources) {
+	private static List<ShaderOverride> scanShaders(Map<Identifier, List<Resource>> stacks) {
 		List<ShaderOverride> overrides = new ArrayList<>();
-		Map<Identifier, List<Resource>> stacks = resources.listResourceStacks(SHADER_ROOT, ResourceScanner::isShaderFile);
 		for (Map.Entry<Identifier, List<Resource>> entry : stacks.entrySet()) {
 			List<Resource> stack = entry.getValue();
-			if (stack.isEmpty()) {
+			if (stack.isEmpty() || !isReported(entry.getKey())) {
 				continue;
 			}
 			// 스택은 낮은 우선순위부터 쌓인다. 마지막이 실제로 적용되는 파일이다.
@@ -84,6 +87,34 @@ public final class ResourceScanner {
 		}
 	}
 
+	/** 모든 include 파일의 적용 소스와 바닐라 소스를 include 이름으로 모은다. */
+	private static ShaderIncludes readIncludes(Map<Identifier, List<Resource>> stacks) {
+		Map<String, String> effective = new HashMap<>();
+		Map<String, String> vanilla = new HashMap<>();
+		for (Map.Entry<Identifier, List<Resource>> entry : stacks.entrySet()) {
+			String path = entry.getKey().getPath();
+			List<Resource> stack = entry.getValue();
+			if (!path.startsWith(INCLUDE_PREFIX) || stack.isEmpty()) {
+				continue;
+			}
+			String name = entry.getKey().getNamespace() + ":" + path.substring(INCLUDE_PREFIX.length());
+			read(entry.getKey(), stack.getLast(), name, effective);
+			Resource vanillaResource = findVanilla(stack);
+			if (vanillaResource != null) {
+				read(entry.getKey(), vanillaResource, name, vanilla);
+			}
+		}
+		return new ShaderIncludes(Map.copyOf(effective), Map.copyOf(vanilla));
+	}
+
+	private static void read(Identifier location, Resource resource, String name, Map<String, String> into) {
+		try {
+			into.put(name, normalize(resource.readAllAsString()));
+		} catch (IOException e) {
+			ShaderInsertClient.LOGGER.warn("Could not read include {} from pack {}", location, resource.sourcePackId(), e);
+		}
+	}
+
 	private static Map<String, JsonElement> readManifests(ResourceManager resources) {
 		Map<String, JsonElement> manifests = new LinkedHashMap<>();
 		for (Resource resource : resources.getResourceStack(MANIFEST)) {
@@ -109,18 +140,26 @@ public final class ResourceScanner {
 		return VANILLA_PACK_ID.equals(resource.sourcePackId());
 	}
 
-	/** 바닐라 파이프라인이 쓰는 minecraft 네임스페이스만 본다. iris, sodium 같은 모드 내부 셰이더는 대상이 아니다. */
+	/**
+	 * 바닐라 파이프라인이 쓰는 minecraft 네임스페이스의 셰이더와, 모든 네임스페이스의 include 파일을 본다.
+	 * include는 {@code <vellum:a.glsl>}처럼 다른 네임스페이스를 가리킬 수 있다. iris, sodium 같은 모드 내부 셰이더는 대상이 아니다.
+	 */
 	private static boolean isShaderFile(Identifier location) {
-		if (!Identifier.DEFAULT_NAMESPACE.equals(location.getNamespace())) {
-			return false;
-		}
 		String path = location.getPath();
-		return path.endsWith(".vsh") || path.endsWith(".fsh") || path.endsWith(".glsl");
+		if (path.startsWith(INCLUDE_PREFIX)) {
+			return path.endsWith(".glsl");
+		}
+		return Identifier.DEFAULT_NAMESPACE.equals(location.getNamespace())
+			&& (path.endsWith(".vsh") || path.endsWith(".fsh") || path.endsWith(".glsl"));
 	}
 
-	/** 줄바꿈 차이만으로 바뀐 파일로 보지 않도록 LF로 맞춘다. */
+	/** 바뀐 파일 목록에는 바닐라 파이프라인이 읽는 minecraft 네임스페이스만 남긴다. */
+	private static boolean isReported(Identifier location) {
+		return Identifier.DEFAULT_NAMESPACE.equals(location.getNamespace());
+	}
+
 	static String normalize(String source) {
-		return source.replace("\r\n", "\n").replace('\r', '\n');
+		return IncludeExpander.normalizeNewlines(source);
 	}
 
 	private static void log(ShaderScanResult result) {
@@ -134,6 +173,16 @@ public final class ResourceScanner {
 				ShaderInsertClient.LOGGER.debug("[scan] {} {} (pack {})", override.kind(), override.location(), override.packId());
 			} else {
 				ShaderInsertClient.LOGGER.info("[scan] {} {} (pack {})", override.kind(), override.location(), override.packId());
+			}
+		}
+		for (ShaderOverride override : result.overrides()) {
+			if (override.isInclude()) {
+				continue;
+			}
+			ShaderScanResult.ExpandedPair pair = result.expand(override);
+			if (!pair.effective().missing().isEmpty() || !pair.effective().cycles().isEmpty()) {
+				ShaderInsertClient.LOGGER.warn("[scan] {}: missing include(s) {}, recursive include(s) {}",
+					override.location(), pair.effective().missing(), pair.effective().cycles());
 			}
 		}
 		if (includes > 0) {
