@@ -5,6 +5,8 @@ import com.bestnuts.shaderinsert.effect.SymbolMapper;
 import com.bestnuts.shaderinsert.inject.EffectInjector;
 import com.bestnuts.shaderinsert.mixin.IrisPipelinesInvoker;
 import com.bestnuts.shaderinsert.mixin.ProgramSourceInvoker;
+import com.bestnuts.shaderinsert.mixin.VulkanRenderBackendInvoker;
+import com.bestnuts.shaderinsert.mixin.VulkanShaderCacheAccessor;
 import com.bestnuts.shaderinsert.poc.PocConfig;
 import com.bestnuts.shaderinsert.poc.PocDebug;
 import com.bestnuts.shaderinsert.poc.PocInjector;
@@ -19,6 +21,7 @@ import net.irisshaders.iris.pipeline.programs.ExtendedShader;
 import net.irisshaders.iris.pipeline.programs.ShaderKey;
 import net.irisshaders.iris.shaderpack.programs.ProgramSource;
 import net.irisshaders.iris.vertices.IrisVertexFormats;
+import net.irisshaders.iris.vulkan.VulkanRenderBackend;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -27,11 +30,13 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * 파이프라인별 전용 변형 프로그램을 관리한다.
@@ -316,6 +321,64 @@ public final class VariantManager {
 
 	public static void preparePipelines(IrisRenderingPipeline iris) {
 		forEachVariant(iris, "preparePipelines", (key, shader) -> shader.preparePipelines(key.pipeline()));
+		dropFailedCompiles(iris);
+	}
+
+	/**
+	 * Vulkan은 셰이더를 비동기로 컴파일하고, Iris는 파이프라인 생성 끝에서 모든 작업을 기다린다(finishCompilation).
+	 * 그때 하나라도 실패하면 셰이더팩 전체가 꺼지므로, 그 전에 작업을 기다려 변형 이름으로 실패한 작업만 빼고 그 변형을 버린다.
+	 * Iris 자신의 실패는 그대로 두어 Iris가 처리하게 한다.
+	 */
+	private static void dropFailedCompiles(IrisRenderingPipeline iris) {
+		Map<VariantKey, ExtendedShader> variants = VARIANTS.get(iris);
+		if (variants == null || variants.isEmpty()
+			|| !(Iris.getRenderBackend() instanceof VulkanRenderBackend backend)) {
+			return;
+		}
+		Set<String> names = new HashSet<>();
+		variants.values().forEach(shader -> names.add(shader.getName()));
+		Set<CompletableFuture<?>> pending = ((VulkanShaderCacheAccessor) ((VulkanRenderBackendInvoker) backend)
+			.shaderinsert$getShaderCache()).shaderinsert$pending();
+		Set<String> failedNames = new HashSet<>();
+		for (CompletableFuture<?> future : List.copyOf(pending)) {
+			Throwable error;
+			try {
+				future.join();
+				continue;
+			} catch (Throwable t) {
+				error = t;
+			}
+			String failedName = null;
+			for (Throwable cause = error; cause != null && failedName == null; cause = cause.getCause()) {
+				String message = String.valueOf(cause.getMessage());
+				failedName = names.stream().filter(name -> message.contains(name + ".")).findFirst().orElse(null);
+			}
+			if (failedName != null) {
+				pending.remove(future);
+				failedNames.add(failedName);
+				ShaderInsertClient.LOGGER.error("variant '{}' failed to compile; falling back to Iris program", failedName,
+					error);
+			}
+		}
+		if (failedNames.isEmpty()) {
+			return;
+		}
+		Set<ExtendedShader> failed = Collections.newSetFromMap(new IdentityHashMap<>());
+		variants.values().removeIf(shader -> {
+			if (failedNames.contains(shader.getName())) {
+				failed.add(shader);
+				return true;
+			}
+			return false;
+		});
+		for (ExtendedShader shader : failed) {
+			try {
+				shader.close();
+			} catch (Throwable t) {
+				ShaderInsertClient.LOGGER.warn("closing failed variant '{}' failed", shader.getName(), t);
+			}
+		}
+		refreshTargets();
 	}
 
 	private static void forEachVariant(IrisRenderingPipeline iris, String step,

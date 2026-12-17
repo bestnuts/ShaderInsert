@@ -13,6 +13,8 @@
     "ShaderCreatorMixin",
     "ShaderManagerMixin",
     "ShaderSynthesizerMixin",
+    "VulkanRenderBackendInvoker",
+    "VulkanShaderCacheAccessor",
     "WorldRenderPassMixin"
   ],
   "injectors": {
