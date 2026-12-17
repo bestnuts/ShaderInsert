@@ -3,6 +3,7 @@ package com.bestnuts.shaderinsert.iris;
 import com.bestnuts.shaderinsert.ShaderInsertClient;
 import com.bestnuts.shaderinsert.mixin.IrisPipelinesInvoker;
 import com.bestnuts.shaderinsert.poc.PocConfig;
+import com.bestnuts.shaderinsert.poc.PocDebug;
 import com.bestnuts.shaderinsert.poc.PocInjector;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
 import net.irisshaders.iris.pipeline.IrisRenderingPipeline;
@@ -93,6 +94,9 @@ public final class VariantManager {
 				}
 			} else {
 				ProgramSource injected = PocInjector.inject(recipe.source(), !recipe.kind().isShadow());
+				if (PocConfig.LOG_PIPELINES) {
+					PocDebug.dump(variantName, injected);
+				}
 				shader = recipe.replayer().replay(variantName, injected).shader().get();
 			}
 			ShaderInsertClient.LOGGER.info("[{}] variant '{}' built from {} ({})", id, variantName, recipe.describe(),

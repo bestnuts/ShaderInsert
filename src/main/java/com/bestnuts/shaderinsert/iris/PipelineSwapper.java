@@ -15,6 +15,7 @@ import net.irisshaders.iris.pipeline.programs.ShaderKey;
 import net.irisshaders.iris.vertices.ImmediateState;
 
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.Set;
 
@@ -33,23 +34,31 @@ public final class PipelineSwapper {
 	}
 
 	private static final Set<RenderPipeline> LOGGED = Collections.newSetFromMap(new IdentityHashMap<>());
+	private static final Set<String> DIAGNOSED = new HashSet<>();
 
 	public static CompiledRenderPipeline swap(RenderPipeline source, RenderPassLayout.Subpass subpass,
 		Operation<CompiledRenderPipeline> original) {
 		if (PocConfig.LOG_PIPELINES) {
 			logOnce(source);
 		}
-		if (!PocConfig.isTarget(source)
-			|| !(Iris.getPipelineManager().getPipelineNullable() instanceof IrisRenderingPipeline iris)
-			|| !iris.shouldOverrideShaders()
-			|| ImmediateState.bypass
-			|| ImmediateState.temporarilyIgnorePass) {
+		if (!PocConfig.isTarget(source)) {
+			return original.call(source, subpass);
+		}
+		if (!(Iris.getPipelineManager().getPipelineNullable() instanceof IrisRenderingPipeline iris)
+			|| !iris.shouldOverrideShaders()) {
+			diagnose(source, null, "skip: no active shaderpack pipeline");
+			return original.call(source, subpass);
+		}
+		if (ImmediateState.bypass || ImmediateState.temporarilyIgnorePass) {
+			diagnose(source, null, "skip: bypass=" + ImmediateState.bypass + " temporarilyIgnorePass="
+				+ ImmediateState.temporarilyIgnorePass);
 			return original.call(source, subpass);
 		}
 
 		ShaderKey key = IrisPipelines.getPipeline(iris, source);
 		ExtendedShader variant = key == null ? null : VariantManager.get(iris, source, key);
 		if (variant == null) {
+			diagnose(source, key, "miss: no variant for this key");
 			return original.call(source, subpass);
 		}
 
@@ -62,9 +71,19 @@ public final class PipelineSwapper {
 		}
 
 		if (vanilla instanceof FrontendRenderPipeline frontend) {
-			return variant.override(source, frontend);
+			FrontendRenderPipeline swapped = variant.override(source, frontend);
+			diagnose(source, key, "hit: variant '" + variant.getName() + "' -> " + swapped.name());
+			return swapped;
 		}
+		diagnose(source, key, "miss: vanilla result is " + (vanilla == null ? "null" : vanilla.getClass().getName()));
 		return vanilla;
+	}
+
+	/** logPipelines일 때 대상 파이프라인의 교체 결과를 (파이프라인, 키, 결과)마다 처음 한 번 남긴다. */
+	private static void diagnose(RenderPipeline source, ShaderKey key, String result) {
+		if (PocConfig.LOG_PIPELINES && DIAGNOSED.add(source.getLocation() + "|" + key + "|" + result)) {
+			ShaderInsertClient.LOGGER.info("[swap] {} -> {}: {}", source.getLocation(), key, result);
+		}
 	}
 
 	private static void logOnce(RenderPipeline source) {
