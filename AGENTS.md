@@ -50,6 +50,7 @@ Mixin 대상 메서드와 필드, `@At(INVOKE)` 호출, Iris 내부 클래스 �
 - `WorldRenderPass.overridePipeline` 안의 `ShaderMap.getShader` 호출 (드로우 시점 재조회, `WorldRenderPassMixin`)
 - `ShaderManager.loadConfigs(ResourceManager)` (리소스팩 셰이더 스캔 시점, `ShaderManagerMixin`)
 - `ShaderManager.apply`와 `PipelineManager.destroyPipeline` (리소스팩 셰이더가 바뀌면 셰이더팩 파이프라인 재생성)
+- `VanillaTransformer`, `VanillaCoreTransformer`가 넣는 UBO 블록 이름(`iris_transforms`, `iris_ProjMat`, `iris_globalInfo`, `iris_fogP`)과 `gl_Vertex`, `gl_MultiTexCoord0` 처리 (`SymbolMapper` 표)
 
 Iris 버전은 `gradle.properties`와 `fabric.mod.json`의 `depends.iris`에 고정합니다. 바꿀 때는 위 대조를 다시 합니다.
 

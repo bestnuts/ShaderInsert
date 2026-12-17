@@ -158,14 +158,29 @@ ModelEngine 아바타 렌더링. include를 펼치면 바닐라 199/409줄이 59
   변형을 만들 때와 다르면 `PipelineManager.destroyPipeline()`으로 파이프라인을 버린다. Iris가 다음 프레임에 다시 만든다.
 
 ### 3.3 SymbolMapper (바닐라 → Iris/셰이더팩)
-- UBO 멤버와 입력 매핑 표 예시:
-  - `Position` → Iris 정점 위치 입력(`vaPosition`류). Iris 1단계가 다시 쓰기 **전** 이름 기준으로 매핑한다.
-  - `ModelViewMat`, `ProjMat` → Iris의 모델뷰/투영
-  - `Sampler0` → `gtexture`, `Sampler2` → `lightmap`
-  - `GameTime` → 자체 등록 uniform `si_GameTime` (바닐라와 같은 정의라야 애니메이션이 맞는다)
-  - `ColorModulator` → 자체 uniform 또는 Iris 대응값
-- 리소스팩 쪽 전역 심볼(함수, 상수, 구조체)은 전부 `si_` 접두사로 바꿔서 셰이더팩 심볼과 충돌하지 않게 한다.
+`effect.SymbolMapper`가 `ProgramEffects`를 Iris 1단계 변환 입력(셰이더팩 GLSL 원문)에 넣을 코드로 바꾼다. 표는 Iris 1.12.4 jar의
+`VanillaTransformer`(compat 프로파일)와 `VanillaCoreTransformer`(core 프로파일)를 `javap`로 확인해 정했다.
+
+| 바닐라 | 바꾼 이름 | 근거 |
+| --- | --- | --- |
+| `Position` (VS만) | `gl_Vertex.xyz` | 두 경로 모두 `gl_Vertex`를 `iris_Position`으로 바꾸고 선언도 넣는다 |
+| `UV0` (VS만) | `gl_MultiTexCoord0.xy` | 두 경로 모두 `iris_UV0`로 바꾼다 |
+| `ProjMat` | `iris_ProjMat` | `projectionMatrix`는 `iris_undoRevZ(iris_ProjMat)`라 바닐라(reversed depth)와 값이 다르다 |
+| `ModelViewMat`, `TextureMat`, `ColorModulator`, `ModelOffset` | `iris_transforms.<이름>` | Iris가 항상 넣는 `iris_DynamicTransforms` 블록 |
+| `GameTime`, `ScreenSize`, `GlintAlpha`, `CameraBlockPos`, `CameraOffset` 등 | `iris_globalInfo.<이름>` | 항상 넣는 `iris_Globals` 블록 |
+| `FogColor`, `FogEnvironmentalStart` 등 | `iris_fogP.<이름>` | 항상 넣는 `iris_Fog` 블록 |
+| `Sampler0` | 셰이더팩 그 단계의 블록 텍스처 이름(`gtexture`, `texture`, `tex`) | 없으면 주입기가 `gtexture`로 선언한다 |
+
+- 정점 입력을 Iris 내부 이름(`iris_Position`)으로 직접 쓰지 않는 이유: Iris가 셰이더팩의 입력 사용에 따라 같은 선언을 넣으므로 중복 선언이 될 수 있다.
+  compat 이름을 쓰면 선언은 Iris가 한 번만 넣는다.
+- 아직 표에 없는 것: `Color`(Iris의 `gl_Color`는 `ColorModulator`가 곱해진 값이라 원래 정점 색이 아니다), `Normal`, `UV1`, `UV2`,
+  `Sampler1`, `Sampler2`, `Light0_Direction` 등. 이런 심볼을 쓰는 효과는 미지원(`unsupported`)으로 남기고 주입하지 않는다.
+- 효과가 선언한 이름(전역 함수, 상수, 구조체, 함수 매개변수, `main()` 지역 변수)과 varying은 `si_` 접두사를 붙인다. 멤버 접근(`.name`)은 바꾸지 않는다.
+  구조체 필드 이름이 바꾸는 이름과 같으면 미지원으로 남긴다.
 - **새 uniform은 Iris uniform 시스템에 등록해야 한다.** Vulkan 2단계는 등록된 uniform만 UBO/push constant로 내린다.
+  효과가 전역 `uniform`, `in`, `out`, `buffer`를 선언하면 미지원으로 남긴다. 서버 팩 `entity_cutout_dissolve`의 `DissolveMaskSampler`는
+  효과에 들어가지 않고 미분류로 남아서 매핑 대상이 아니다.
+- 확인할 위험: 그림자 패스에서 `iris_ProjMat`이 그림자 투영(정사영)이면, `ProjMat[2][3]`으로 원근 여부를 보는 효과가 메인 패스와 다르게 동작한다.
 
 ### 3.4 VariantCompiler + PipelineSwapper
 - `VariantKey = (RenderPipeline, ShaderKey)`. 그림자 패스가 있으면 `SHADOW_*` 키 변형도 만든다.
