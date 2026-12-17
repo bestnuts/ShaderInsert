@@ -57,6 +57,10 @@
 ### 3.1 ResourceScanner (리소스 리로드 시)
 - 리소스팩 스택에서 `assets/minecraft/shaders/core/*.{vsh,fsh}`와 `include/*.glsl`을 모은다.
   바닐라 jar 원본과 해시를 비교해서 **바뀐 파일만** 대상으로 삼는다.
+- 구현: 바닐라 `ShaderManager.loadConfigs`(리로드 준비 단계, 작업 스레드) RETURN에서 같은 `ResourceManager`로
+  `listResourceStacks("shaders")`를 읽는다. overlay와 filter가 바닐라와 똑같이 반영된다. 스택의 마지막이 실제 적용 파일이고,
+  같은 스택의 `vanilla` 팩 항목과 내용(LF 정규화)을 비교한다. 바닐라에 없는 파일은 ADDED로 따로 표시한다
+  (이전 버전 이름 `rendertype_*`처럼 26.4가 읽지 않는 파일일 수 있다).
 - 선택 사항인 매니페스트 `assets/shaderinsert/inject.json`이 있으면 자동 분석보다 우선한다:
   어떤 hook인지, 어떤 파이프라인에 넣을지, 끌지 말지, uniform 매핑을 직접 적어 정밀하게 제어한다.
   → "리소스팩 내 정보 기반 필터링"이 이것이다.

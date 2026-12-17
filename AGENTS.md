@@ -21,6 +21,7 @@ ShaderInsert는 리소스팩 코어 셰이더의 효과를 Iris 셰이더팩의 
 - 단일 Gradle 모듈(Kotlin DSL), 패키지 `com.bestnuts.shaderinsert`.
   - `mixin`: Minecraft와 Iris 대상 mixin. 로직은 두지 않고 `iris` 패키지로 위임합니다.
   - `iris`: Iris 연동(`ShaderRecipe` 기록과 replay, `VariantManager`, `PipelineSwapper`).
+  - `resource`: 리소스팩 셰이더 스캔(`ResourceScanner`). 바닐라와 다른 셰이더 파일과 매니페스트를 모은다.
   - `poc`: PoC 전용 코드. 리소스팩 스캔과 AST 주입이 들어오면 대체됩니다.
 - 26.4는 GPU 계층이 섞여 있습니다. `RenderPipeline`, `RenderSystem`, `VertexFormat`은 `com.mojang.blaze3d.*`이고,
   컴파일된 파이프라인, 텍스처, 버퍼는 `com.mojang.renderpearl.*`입니다.
@@ -46,6 +47,7 @@ Mixin 대상 메서드와 필드, `@At(INVOKE)` 호출, Iris 내부 클래스 �
 - `ProgramSource` private 생성자, `ExtendedShader.override/prepare/preparePipelines`, `IrisPipelines.getPipeline`
 - `ImmediateState.bypass` / `temporarilyIgnorePass`, `IrisRenderingPipeline.destroy`
 - `WorldRenderPass.overridePipeline` 안의 `ShaderMap.getShader` 호출 (드로우 시점 재조회, `WorldRenderPassMixin`)
+- `ShaderManager.loadConfigs(ResourceManager)` (리소스팩 셰이더 스캔 시점, `ShaderManagerMixin`)
 
 Iris 버전은 `gradle.properties`와 `fabric.mod.json`의 `depends.iris`에 고정합니다. 바꿀 때는 위 대조를 다시 합니다.
 
