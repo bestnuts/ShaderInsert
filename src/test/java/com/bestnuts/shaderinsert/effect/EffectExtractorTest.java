@@ -150,6 +150,71 @@ class EffectExtractorTest {
 	}
 
 	@Test
+	void orthographicHelperFunctionsAndTernariesAreGuiOnly() throws Exception {
+		String vertex = VANILLA_VERTEX
+			.replace("void main() {", """
+				bool guiOrtho(mat4 m) { return m[2][3] == 0.0; }
+				void main() {
+				    vec3 pos = guiOrtho(ProjMat) ? vec3(0.0) : Position;
+				    if (guiOrtho(ProjMat) && pos.z < 0.0) {
+				        pos.z = 1.0;
+				    }""")
+			.replace("vec4(Position, 1.0)", "vec4(pos, 1.0)")
+			.replace("fog_distance(Position)", "fog_distance(pos)");
+
+		ProgramEffects effects = EffectExtractor.extract(VANILLA_VERTEX, vertex, VANILLA_FRAGMENT, VANILLA_FRAGMENT);
+
+		assertEquals(Map.of("Position", "pos"), effects.vertex().inputReplacements());
+		assertEquals(List.of("vec3 pos = (Position);"), effects.vertex().prologue());
+		assertTrue(effects.vertex().globals().isEmpty(), effects.vertex().globals().toString());
+		assertTrue(effects.unclassified().isEmpty(), effects.unclassified().toString());
+		assertTrue(effects.dropped().stream().anyMatch(d -> d.contains("GUI-only branch")), effects.dropped().toString());
+	}
+
+	@Test
+	void constantVaryingsFoldAwayGuiOnlyFragmentCode() throws Exception {
+		// GUI에서만 켜지는 표시 값이 월드에서는 늘 0이 되어, 그 값을 읽는 discard와 가드 함수 호출이 사라져야 한다.
+		String vertex = VANILLA_VERTEX
+			.replace("layout(location = 1) out vec2 texCoord0;", """
+				layout(location = 1) out vec2 texCoord0;
+				layout(location = 2) flat out float flag;
+				layout(location = 3) flat out float copy;""")
+			.replace("    texCoord0 = UV0;", """
+				    texCoord0 = UV0;
+				    flag = ProjMat[2][3] == 0.0 ? 1.0 : 0.0;
+				    copy = flag;""");
+		String fragment = VANILLA_FRAGMENT
+			.replace("layout(location = 0) out vec4 fragColor;", """
+				layout(location = 2) flat in float flag;
+				layout(location = 3) flat in float marker;
+				layout(location = 0) out vec4 fragColor;
+				bool hidden(float mark, vec2 uv) {
+				    if (mark < 0.5) {
+				        return false;
+				    }
+				    return uv.x > 0.5;
+				}""")
+			.replace("void main() {", """
+				void main() {
+				    if (flag > 0.5) {
+				        discard;
+				    }
+				    if (hidden(marker, texCoord0)) {
+				        discard;
+				    }""");
+
+		ProgramEffects effects = EffectExtractor.extract(VANILLA_VERTEX, vertex, VANILLA_FRAGMENT, fragment);
+
+		assertTrue(effects.isEmpty(), effects.hooks().toString());
+		assertTrue(effects.varyings().isEmpty(), effects.varyings().toString());
+		assertTrue(effects.unclassified().isEmpty(), effects.unclassified().toString());
+		assertTrue(effects.dropped().contains("fragment: constant varying flag = (0.0f)"), effects.dropped().toString());
+		assertTrue(effects.dropped().contains("fragment: constant varying marker = (0.0f)"), effects.dropped().toString());
+		assertEquals(2, effects.dropped().stream().filter(d -> d.contains("constant-false branch")).count(),
+			effects.dropped().toString());
+	}
+
+	@Test
 	void identicalShadersHaveNoEffects() throws Exception {
 		ProgramEffects effects = EffectExtractor.extract(VANILLA_VERTEX, VANILLA_VERTEX, VANILLA_FRAGMENT, VANILLA_FRAGMENT);
 

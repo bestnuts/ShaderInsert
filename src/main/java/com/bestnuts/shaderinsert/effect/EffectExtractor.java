@@ -7,7 +7,19 @@ import io.github.douira.glsl_transformer.ast.node.declaration.FunctionDeclaratio
 import io.github.douira.glsl_transformer.ast.node.declaration.FunctionParameter;
 import io.github.douira.glsl_transformer.ast.node.declaration.InterfaceBlockDeclaration;
 import io.github.douira.glsl_transformer.ast.node.declaration.TypeAndInitDeclaration;
+import io.github.douira.glsl_transformer.ast.node.expression.ConditionExpression;
 import io.github.douira.glsl_transformer.ast.node.expression.Expression;
+import io.github.douira.glsl_transformer.ast.node.expression.LiteralExpression;
+import io.github.douira.glsl_transformer.ast.node.expression.binary.AssignmentExpression;
+import io.github.douira.glsl_transformer.ast.node.expression.binary.BooleanOrExpression;
+import io.github.douira.glsl_transformer.ast.node.expression.binary.EqualityExpression;
+import io.github.douira.glsl_transformer.ast.node.expression.binary.GreaterThanEqualExpression;
+import io.github.douira.glsl_transformer.ast.node.expression.binary.GreaterThanExpression;
+import io.github.douira.glsl_transformer.ast.node.expression.binary.InequalityExpression;
+import io.github.douira.glsl_transformer.ast.node.expression.binary.LessThanEqualExpression;
+import io.github.douira.glsl_transformer.ast.node.expression.binary.LessThanExpression;
+import io.github.douira.glsl_transformer.ast.node.expression.unary.BooleanNotExpression;
+import io.github.douira.glsl_transformer.ast.node.expression.unary.NegationExpression;
 import io.github.douira.glsl_transformer.ast.node.expression.ReferenceExpression;
 import io.github.douira.glsl_transformer.ast.node.expression.binary.ArrayAccessExpression;
 import io.github.douira.glsl_transformer.ast.node.expression.binary.BinaryExpression;
@@ -87,6 +99,7 @@ public final class EffectExtractor {
 		tokens("0.0 == ProjMat[2][3]"), tokens("0 == ProjMat[2][3]"));
 	private static final Set<String> TEXTURE_FUNCTIONS = Set.of("texture", "textureLod", "textureBias", "textureGrad");
 	private static final String SAMPLER = "Sampler0";
+	private static final String PROJECTION = "ProjMat";
 
 	/**
 	 * 리소스팩 쌍과 바닐라 쌍에서 효과를 뽑는다. 네 소스 모두 include를 펼치고 같은 매크로로 전처리한 결과여야 한다.
@@ -99,7 +112,12 @@ public final class EffectExtractor {
 		Unit pv = Unit.parse(parser, packVertex, "pack vertex");
 		Unit vf = Unit.parse(parser, vanillaFragment, "vanilla fragment");
 		Unit pf = Unit.parse(parser, packFragment, "pack fragment");
-		return new Analysis(vv, pv, vf, pf).run();
+		List<String> folded = new ArrayList<>(foldConstantVaryings(vv, vf));
+		folded.addAll(foldConstantVaryings(pv, pf));
+		for (Unit unit : List.of(vv, pv, vf, pf)) {
+			unit.analyze();
+		}
+		return new Analysis(vv, pv, vf, pf, folded).run();
 	}
 
 	private static final class Analysis {
@@ -107,7 +125,8 @@ public final class EffectExtractor {
 		private final List<String> unclassified = new ArrayList<>();
 		private final List<String> dropped = new ArrayList<>();
 
-		Analysis(Unit vanillaVertex, Unit packVertex, Unit vanillaFragment, Unit packFragment) {
+		Analysis(Unit vanillaVertex, Unit packVertex, Unit vanillaFragment, Unit packFragment, List<String> folded) {
+			this.dropped.addAll(folded);
 			this.vanillaVertex = vanillaVertex;
 			this.packVertex = packVertex;
 			this.vanillaFragment = vanillaFragment;
@@ -274,22 +293,61 @@ public final class EffectExtractor {
 			return List.copyOf(kept);
 		}
 
+		/**
+		 * 남기지 않은 새 문장을 분류한다. 비운 분기, 쓰이지 않는 varying 쓰기, 그런 문장만 읽는 지역 변수 계산은 버림으로,
+		 * 나머지는 미분류로 기록한다.
+		 */
 		private void reportUnused(String stage, List<Stmt> added, List<Stmt> kept, Set<Stmt> excluded, Unit pack) {
+			Map<Stmt, String> dead = new LinkedHashMap<>();
+			boolean changed = true;
+			while (changed) {
+				changed = false;
+				for (Stmt statement : added) {
+					if (kept.contains(statement) || excluded.contains(statement) || dead.containsKey(statement)) {
+						continue;
+					}
+					String reason = deadReason(statement, pack, dead);
+					if (reason != null) {
+						dead.put(statement, reason);
+						changed = true;
+					}
+				}
+			}
 			for (Stmt statement : added) {
 				if (kept.contains(statement) || excluded.contains(statement)) {
 					continue;
 				}
-				if (statement.guiOnly) {
-					dropped.add(stage + ": GUI-only branch: " + statement.text);
-					continue;
-				}
-				Set<String> defines = statement.defines();
-				if (!defines.isEmpty() && pack.outputs.keySet().containsAll(defines)) {
-					dropped.add(stage + ": unused varying write: " + statement.text);
+				String reason = dead.get(statement);
+				if (reason != null) {
+					dropped.add(stage + ": " + reason + ": " + statement.text);
 				} else {
 					unclassified.add(stage + ": unclassified: " + statement.text);
 				}
 			}
+		}
+
+		private static @Nullable String deadReason(Stmt statement, Unit pack, Map<Stmt, String> dead) {
+			if (statement.deadBranch != null) {
+				return statement.deadBranch;
+			}
+			Set<String> defines = statement.defines();
+			if (defines.isEmpty()) {
+				return null;
+			}
+			if (pack.outputs.keySet().containsAll(defines)) {
+				return "unused varying write";
+			}
+			for (String name : defines) {
+				if (name.startsWith("gl_") || pack.outputs.containsKey(name)) {
+					return null;
+				}
+				for (Stmt other : pack.main) {
+					if (other != statement && !dead.containsKey(other) && other.reads.contains(name)) {
+						return null;
+					}
+				}
+			}
+			return "unused local";
 		}
 
 		private StageEffects stage(Unit pack, Kept kept, Set<Hook> hooks, boolean vertex) {
@@ -485,10 +543,10 @@ public final class EffectExtractor {
 		final Set<String> reads = new HashSet<>();
 		final boolean returns;
 		final boolean discardOnly;
-		/** 정사영 투영 분기만 있던 문장. 본문을 비웠으므로 월드 패스에서는 하는 일이 없다 */
-		final boolean guiOnly;
+		/** 본문을 비운 분기(GUI 전용, 상수로 거짓)의 이유. 월드 패스에서 하는 일이 없다. 아니면 null */
+		final @Nullable String deadBranch;
 
-		Stmt(Statement node, Map<String, Set<Integer>> outParameters, Set<Statement> emptied) {
+		Stmt(Statement node, Map<String, Set<Integer>> outParameters, Map<Statement, String> emptied) {
 			this.node = node;
 			this.text = ASTPrinter.printCompact(node).strip();
 			this.tokens = tokens(text);
@@ -502,6 +560,8 @@ public final class EffectExtractor {
 				for (DeclarationMember member : typed.getMembers()) {
 					declares.add(member.getName().getName());
 				}
+				// 선언하는 이름은 이 문장이 읽는 값이 아니다(GLSL 초기값은 새 변수 자신을 읽을 수 없다).
+				reads.removeAll(declares);
 			}
 			Root root = node.getRoot();
 			for (Map.Entry<Class<ASTNode>, ? extends Set<ASTNode>> entry : root.nodeIndex.index.entrySet()) {
@@ -542,7 +602,7 @@ public final class EffectExtractor {
 			this.returns = !descendants(node, ReturnStatement.class).isEmpty();
 			this.discardOnly = node instanceof SelectionStatement selection && !selection.hasIfFalse()
 				&& isDiscard(selection.getIfTrue());
-			this.guiOnly = node instanceof SelectionStatement selection && emptied.contains(selection) && !selection.hasIfFalse();
+			this.deadBranch = node instanceof SelectionStatement selection && !selection.hasIfFalse() ? emptied.get(selection) : null;
 		}
 
 		Set<String> defines() {
@@ -568,6 +628,15 @@ public final class EffectExtractor {
 		/** 함수 이름 → out/inout 매개변수 위치 */
 		final Map<String, Set<Integer>> outParameters = new HashMap<>();
 		final List<Stmt> main = new ArrayList<>();
+		/** 첫 문장이 {@code if (조건) return 상수;}인 함수. 상수 인자로 호출하면 조건을 미리 계산할 수 있다 */
+		final Map<String, Guard> guards = new HashMap<>();
+		/** 매개변수 하나로 정사영 검사만 반환하는 함수(예: {@code bool guiOrtho(mat4 m) { return m[2][3] == 0.0; }}) */
+		final Set<String> orthographicHelpers = new HashSet<>();
+
+		private ASTParser parser;
+		private CompoundStatement body;
+		/** 본문을 비운 분기와 그 이유 */
+		private final Map<Statement, String> emptied = new HashMap<>();
 
 		static Unit parse(ASTParser parser, String source, String label) throws ExtractionException {
 			TranslationUnit tu;
@@ -585,16 +654,159 @@ public final class EffectExtractor {
 					body = definition.getBody();
 				} else {
 					unit.add(declaration, index++);
+					if (declaration instanceof FunctionDefinition definition && isOrthographicHelper(definition)) {
+						unit.orthographicHelpers.add(definition.getFunctionPrototype().getName().getName());
+					}
+					if (declaration instanceof FunctionDefinition definition) {
+						Guard guard = Guard.of(definition);
+						if (guard != null) {
+							// 오버로드가 있으면 어느 정의인지 알 수 없으므로 쓰지 않는다.
+							String name = definition.getFunctionPrototype().getName().getName();
+							if (unit.guards.containsKey(name)) {
+								unit.guards.put(name, null);
+							} else {
+								unit.guards.put(name, guard);
+							}
+						}
+					}
 				}
 			}
 			if (body == null) {
 				throw new ExtractionException(label + ": no main()", null);
 			}
-			Set<Statement> emptied = unit.dropOrthographicBranches(parser, body);
-			for (Statement statement : body.getStatements()) {
-				unit.main.add(new Stmt(statement, unit.outParameters, emptied));
-			}
+			unit.parser = parser;
+			unit.body = body;
+			unit.dropOrthographicBranches();
 			return unit;
+		}
+
+		/** AST를 다 고친 뒤 {@code main()} 최상위 문장을 분석한다. */
+		void analyze() {
+			for (Statement statement : body.getStatements()) {
+				main.add(new Stmt(statement, outParameters, emptied));
+			}
+		}
+
+		/**
+		 * {@code main()} 안에서 늘 같은 상수만 대입되는 출력 이름과 그 값(GLSL 식). 다른 상수 출력을 그대로 대입하는 것도 상수로 본다.
+		 * 성분 대입, 복합 대입, out 인자로 바뀌는 출력은 상수가 아니다.
+		 */
+		Map<String, String> constantOutputs() {
+			Map<String, List<Expression>> values = new HashMap<>();
+			Set<String> variable = new HashSet<>();
+			for (Map.Entry<Class<ASTNode>, ? extends Set<ASTNode>> entry : body.getRoot().nodeIndex.index.entrySet()) {
+				String type = entry.getKey().getSimpleName();
+				boolean assignment = type.endsWith("AssignmentExpression");
+				if (!assignment && !type.startsWith("Increment") && !type.startsWith("Decrement")) {
+					continue;
+				}
+				for (ASTNode node : entry.getValue()) {
+					if (!within(node, body)) {
+						continue;
+					}
+					Expression target = node instanceof BinaryExpression binary ? binary.getLeft()
+						: node instanceof UnaryExpression unary ? unary.getOperand() : null;
+					String name = rootName(target);
+					if (name == null || !outputs.containsKey(name)) {
+						continue;
+					}
+					if (node instanceof AssignmentExpression plain && plain.getLeft() instanceof ReferenceExpression) {
+						values.computeIfAbsent(name, n -> new ArrayList<>()).add(plain.getRight());
+					} else {
+						variable.add(name);
+					}
+				}
+			}
+			for (FunctionCallExpression call : descendants(body, FunctionCallExpression.class)) {
+				Set<Integer> positions = call.getFunctionName() == null ? null : outParameters.get(call.getFunctionName().getName());
+				if (positions != null) {
+					for (int position : positions) {
+						if (position < call.getParameters().size()) {
+							variable.add(rootName(call.getParameters().get(position)));
+						}
+					}
+				}
+			}
+			Map<String, String> constants = new LinkedHashMap<>();
+			boolean changed = true;
+			while (changed) {
+				changed = false;
+				for (Map.Entry<String, List<Expression>> entry : values.entrySet()) {
+					String name = entry.getKey();
+					if (variable.contains(name) || constants.containsKey(name)) {
+						continue;
+					}
+					String value = null;
+					List<String> canonical = null;
+					boolean constant = true;
+					for (Expression expression : entry.getValue()) {
+						String text = constantText(expression, constants);
+						if (text == null || canonical != null && !canonical.equals(tokens(text))) {
+							constant = false;
+							break;
+						}
+						value = text;
+						canonical = tokens(text);
+					}
+					if (constant && value != null) {
+						constants.put(name, value);
+						changed = true;
+					}
+				}
+			}
+			return constants;
+		}
+
+		/** 리터럴과 타입 생성자로만 된 식, 또는 이미 상수인 출력 하나를 그대로 쓴 식이면 그 값의 GLSL 표기. 아니면 null. */
+		private static @Nullable String constantText(Expression expression, Map<String, String> constants) {
+			Expression bare = expression;
+			while (bare instanceof GroupingExpression group) {
+				bare = group.getOperand();
+			}
+			if (bare instanceof ReferenceExpression reference) {
+				return constants.get(reference.getIdentifier().getName());
+			}
+			if (!descendants(expression, ReferenceExpression.class).isEmpty()) {
+				return null;
+			}
+			boolean namedCall = descendants(expression, FunctionCallExpression.class).stream()
+				.anyMatch(call -> call.getFunctionName() != null);
+			return namedCall ? null : ASTPrinter.printCompact(expression).strip();
+		}
+
+		/** {@code main()}에서 주어진 입력 이름을 상수 식으로 바꾸고, 그 결과 조건이 항상 거짓이 된 분기의 본문을 비운다. */
+		void substituteInputs(Map<String, String> constants) {
+			Root root = body.getRoot();
+			for (ReferenceExpression reference : descendants(body, ReferenceExpression.class)) {
+				String value = constants.get(reference.getIdentifier().getName());
+				if (value != null && within(reference, body)) {
+					reference.replaceByAndDelete(parser.parseExpression(root, "(" + value + ")"));
+				}
+			}
+			// 상수 인자로 부른 가드 함수는 가드 조건이 참이면 그 반환 상수로 바꾼다.
+			for (FunctionCallExpression call : descendants(body, FunctionCallExpression.class)) {
+				Guard guard = call.getFunctionName() == null ? null : guards.get(call.getFunctionName().getName());
+				if (guard == null || !within(call, body) || outParameters.containsKey(call.getFunctionName().getName())
+					|| guard.parameters.size() != call.getParameters().size()) {
+					continue;
+				}
+				String condition = guard.condition;
+				for (int i = 0; i < guard.parameters.size(); i++) {
+					String argument = ASTPrinter.printCompact(call.getParameters().get(i)).strip();
+					condition = condition.replaceAll("\\b" + Pattern.quote(guard.parameters.get(i)) + "\\b",
+						Matcher.quoteReplacement("(" + argument + ")"));
+				}
+				if (Boolean.TRUE.equals(evaluate(parser.parseExpression(root, condition)))) {
+					call.replaceByAndDelete(parser.parseExpression(root, "(" + guard.result + ")"));
+				}
+			}
+			for (SelectionStatement selection : descendants(body, SelectionStatement.class)) {
+				if (within(selection, body) && conjuncts(selection.getCondition()).stream()
+					.anyMatch(c -> Boolean.FALSE.equals(evaluate(c)))) {
+					selection.setIfTrue(parser.parseStatement(root, "{}"));
+					emptied.put(selection, "constant-false branch");
+				}
+			}
 		}
 
 		private void add(ExternalDeclaration declaration, int index) {
@@ -675,6 +887,22 @@ public final class EffectExtractor {
 			globals.putIfAbsent(global.key, global);
 		}
 
+		/** 조건의 AND 항 중 하나가 정사영 검사({@code ProjMat[2][3] == 0.0} 또는 그것만 반환하는 함수 호출)인지 본다. */
+		private boolean isOrthographic(Expression condition) {
+			for (Expression conjunct : conjuncts(condition)) {
+				if (ORTHOGRAPHIC_TESTS.contains(tokens(ASTPrinter.printCompact(conjunct)))) {
+					return true;
+				}
+				if (conjunct instanceof FunctionCallExpression call && call.getFunctionName() != null
+					&& orthographicHelpers.contains(call.getFunctionName().getName())
+					&& call.getParameters().size() == 1
+					&& referenceName(call.getParameters().get(0)).equals(PROJECTION)) {
+					return true;
+				}
+			}
+			return false;
+		}
+
 		@Nullable Io findOutput(Io input) {
 			if (input.location != null) {
 				for (Io output : outputs.values()) {
@@ -687,22 +915,159 @@ public final class EffectExtractor {
 			return outputs.get(input.name);
 		}
 
-		/** 조건에 정사영 투영 검사가 AND로 들어간 분기(GUI 전용)의 본문을 비운다. */
-		private Set<Statement> dropOrthographicBranches(ASTParser parser, CompoundStatement body) {
-			List<SelectionStatement> branches = descendants(body, SelectionStatement.class).stream()
-				.filter(selection -> conjuncts(selection.getCondition()).stream()
-					.anyMatch(c -> ORTHOGRAPHIC_TESTS.contains(tokens(ASTPrinter.printCompact(c)))))
-				.toList();
+		/**
+		 * 조건에 정사영 투영 검사가 AND로 들어간 분기(GUI 전용)의 본문을 비우고, 같은 조건의 삼항 연산자는 거짓 쪽 값으로 바꾼다.
+		 */
+		private void dropOrthographicBranches() {
 			Root root = body.getRoot();
-			Set<Statement> emptied = new HashSet<>();
+			// 바꾼 식 안에 다른 삼항 연산자가 있을 수 있으므로 더 바꿀 것이 없을 때까지 반복한다.
+			for (int pass = 0; pass < 64; pass++) {
+				ConditionExpression ternary = descendants(body, ConditionExpression.class).stream()
+					.filter(c -> isOrthographic(c.getCondition()))
+					.findFirst().orElse(null);
+				if (ternary == null) {
+					break;
+				}
+				String fallback = ASTPrinter.printCompact(ternary.getFalseExpression()).strip();
+				ternary.replaceByAndDelete(parser.parseExpression(root, "(" + fallback + ")"));
+			}
+			List<SelectionStatement> branches = descendants(body, SelectionStatement.class).stream()
+				.filter(selection -> isOrthographic(selection.getCondition()))
+				.toList();
 			for (SelectionStatement selection : branches) {
 				if (within(selection, body)) {
 					selection.setIfTrue(parser.parseStatement(root, "{}"));
-					emptied.add(selection);
+					emptied.put(selection, "GUI-only branch");
 				}
 			}
-			return emptied;
 		}
+	}
+
+	/**
+	 * 버텍스가 늘 같은 상수를 넘기는 varying(GUI 분기를 비운 뒤 흔히 생긴다)을 프래그먼트에서 그 상수로 바꾼다.
+	 * 상수가 된 조건의 분기가 사라지고, 그 varying은 더 넘길 필요가 없어진다.
+	 */
+	private static List<String> foldConstantVaryings(Unit vertex, Unit fragment) {
+		Map<String, String> constants = vertex.constantOutputs();
+		Map<String, String> inputs = new LinkedHashMap<>();
+		for (Io input : fragment.inputs.values()) {
+			Io output = vertex.findOutput(input);
+			if (output != null && constants.containsKey(output.name)) {
+				inputs.put(input.name, constants.get(output.name));
+			}
+		}
+		if (inputs.isEmpty()) {
+			return List.of();
+		}
+		fragment.substituteInputs(inputs);
+		List<String> notes = new ArrayList<>();
+		inputs.forEach((name, value) -> notes.add("fragment: constant varying " + name + " = " + value));
+		return notes;
+	}
+
+	/** 리터럴만으로 된 비교와 논리식의 값. 알 수 없으면 null. 결과는 Double 또는 Boolean이다. */
+	private static @Nullable Object evaluate(Expression expression) {
+		if (expression instanceof GroupingExpression group) {
+			return evaluate(group.getOperand());
+		}
+		if (expression instanceof LiteralExpression literal) {
+			if (literal.isBoolean()) {
+				return literal.getBoolean();
+			}
+			if (literal.isFloatingPoint()) {
+				return literal.getFloating();
+			}
+			return literal.isInteger() ? (double) literal.getInteger() : null;
+		}
+		if (expression instanceof NegationExpression negation) {
+			return evaluate(negation.getOperand()) instanceof Double value ? -value : null;
+		}
+		if (expression instanceof BooleanNotExpression not) {
+			return evaluate(not.getOperand()) instanceof Boolean value ? !value : null;
+		}
+		if (!(expression instanceof BinaryExpression binary)) {
+			return null;
+		}
+		Object left = evaluate(binary.getLeft());
+		Object right = evaluate(binary.getRight());
+		if (binary instanceof BooleanAndExpression) {
+			if (Boolean.FALSE.equals(left) || Boolean.FALSE.equals(right)) {
+				return false;
+			}
+			return Boolean.TRUE.equals(left) && Boolean.TRUE.equals(right) ? Boolean.TRUE : null;
+		}
+		if (binary instanceof BooleanOrExpression) {
+			if (Boolean.TRUE.equals(left) || Boolean.TRUE.equals(right)) {
+				return true;
+			}
+			return Boolean.FALSE.equals(left) && Boolean.FALSE.equals(right) ? Boolean.FALSE : null;
+		}
+		if (left == null || right == null) {
+			return null;
+		}
+		if (binary instanceof EqualityExpression) {
+			return left.equals(right);
+		}
+		if (binary instanceof InequalityExpression) {
+			return !left.equals(right);
+		}
+		if (!(left instanceof Double a) || !(right instanceof Double b)) {
+			return null;
+		}
+		if (binary instanceof GreaterThanExpression) {
+			return a > b;
+		}
+		if (binary instanceof GreaterThanEqualExpression) {
+			return a >= b;
+		}
+		if (binary instanceof LessThanExpression) {
+			return a < b;
+		}
+		if (binary instanceof LessThanEqualExpression) {
+			return a <= b;
+		}
+		return null;
+	}
+
+	/** 함수 첫 문장의 {@code if (condition) return result;}. 매개변수 이름은 조건 안에서 인자로 바꾼다. */
+	private record Guard(List<String> parameters, String condition, String result) {
+		static @Nullable Guard of(FunctionDefinition definition) {
+			var statements = definition.getBody().getStatements();
+			if (statements.isEmpty() || !(statements.get(0) instanceof SelectionStatement selection) || selection.hasIfFalse()) {
+				return null;
+			}
+			Statement branch = selection.getIfTrue();
+			if (branch instanceof CompoundStatement compound && compound.getStatements().size() == 1) {
+				branch = compound.getStatements().get(0);
+			}
+			if (!(branch instanceof ReturnStatement ret) || ret.getExpression() == null
+				|| !(evaluate(ret.getExpression()) instanceof Boolean)) {
+				return null;
+			}
+			List<String> parameters = new ArrayList<>();
+			for (FunctionParameter parameter : definition.getFunctionPrototype().getParameters()) {
+				if (parameter.getName() == null) {
+					return null;
+				}
+				parameters.add(parameter.getName().getName());
+			}
+			return new Guard(parameters, ASTPrinter.printCompact(selection.getCondition()).strip(),
+				ASTPrinter.printCompact(ret.getExpression()).strip());
+		}
+	}
+
+	private static boolean isOrthographicHelper(FunctionDefinition definition) {
+		var prototype = definition.getFunctionPrototype();
+		var statements = definition.getBody().getStatements();
+		if (prototype.getParameters().size() != 1 || prototype.getParameters().get(0).getName() == null
+			|| statements.size() != 1 || !(statements.get(0) instanceof ReturnStatement ret) || ret.getExpression() == null) {
+			return false;
+		}
+		String parameter = prototype.getParameters().get(0).getName().getName();
+		List<String> body = tokens(ASTPrinter.printCompact(ret.getExpression())).stream()
+			.map(token -> token.equals(parameter) ? PROJECTION : token)
+			.toList();
+		return ORTHOGRAPHIC_TESTS.contains(body);
 	}
 
 	private static List<Expression> conjuncts(Expression expression) {
