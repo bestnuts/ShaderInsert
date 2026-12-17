@@ -78,6 +78,16 @@
   실패하므로 작업 스레드 이동은 하지 않았습니다. 대신 문장 분석이 셰이더 전체 인덱스를 문장마다 훑던 부분을 하위 트리 순회로 바꿔
   `text` 추출이 486ms에서 343ms로(JIT 예열 전 첫 실행 기준) 줄었고 분류 결과는 같습니다. 전처리 결과를 키로 한 추출 캐시를 더해
   같은 서버 재입장과 전처리 결과가 같은 파이프라인은 추출을 건너뜁니다.
+- 2026-12-18 인게임 27차 실행(Vulkan, BSL, 서버 입장, PoC `breakCompile=sky_disc`): 컴파일 작업 292개를 먼저 기다려
+  `sky_basic__si_sky_disc`의 실패 작업만 빼고 그 변형을 버림. 셰이더팩 유지, 이후 오류 없음(로그). Minecraft의 사전 컴파일 경고
+  (`Failed to precompile render pipeline minecraft:pipeline/sky_disc`)는 그 전에 한 번 남는다.
+- 2026-12-18 인게임 25~26차 실행(OpenGL 3.3, BSL, 서버 입장, PoC `breakCompile=sky_disc`로 일부러 컴파일 실패):
+  - 25차: OpenGL도 Iris가 컴파일 결과를 파이프라인 생성 끝(`GlRenderBackend.finishCompilation`)에서 확인해서, 변형 하나의 실패로 셰이더팩 전체가 꺼졌습니다.
+    `preparePipelines` 직후에 둔 확인은 실패한 변형을 잡지 못했습니다(이유는 확인하지 못함).
+  - 26차: 확인 지점을 백엔드 `finishCompilation` 맨 앞으로 옮긴 뒤, 변형 프로그램 32개를 먼저 확인해 `sky_basic__si_sky_disc`만 버리고
+    셰이더팩은 유지됨(로그). 이후 오류 없음.
+- 2026-12-18 인게임 24차 실행(OpenGL 3.3, BSL, 서버 입장): 변형 115개(28개 파이프라인, 48개 컴파일, 875ms), 컴파일 오류 없음.
+  **OpenGL에서도 화면 정상(사람이 확인)**. 효과 추출 1582ms(35개 파이프라인).
 - 2026-12-18 인게임 23차 실행(Vulkan, BSL, 서버 입장): 변형 115개(28개 파이프라인, 48개 컴파일, 845ms), 컴파일 오류와 셰이더팩 꺼짐 없음.
   `sky_disc`, `item_cutout`, `item_translucent`를 포함한 대상이 모두 변형으로 교체됨(`hit`). **waypoint 마커가 셰이더팩에서 보임(사람이 확인)**.
 - 2026-12-18 인게임 22차 실행(Vulkan, BSL, 서버 입장): `VS_CLIP` 첫 실행. `sky_disc` 변형이 `'ProjMat' : undeclared identifier`로
@@ -144,8 +154,8 @@
 | 큰 함수 본문 생략 (`LargeFunctions`) | 인게임 확인(20차, Vulkan + BSL): 텍스트 화면 정상(사람이 확인). 효과 추출 2767ms에서 1270ms, `text_world` 조합 520ms에서 198ms. 35개 분류 결과(hook, 미분류, 버림 수)가 19차와 같음. 자동 검증(단위 테스트 3개), 서버 팩 8개 조합 오프라인 결과 동일 | OpenGL 확인 |
 | 심볼 매핑 (`SymbolMapper`) | 구현됨. 자동 검증(단위 테스트 3개), 실제 서버 팩 효과 오프라인 확인(entity, item, text 매핑됨, `position_tex_color`는 `Color` 미지원). `[effects]` 로그에 `mapping=` 결과를 남김(주입에는 아직 쓰지 않음). 인게임 로그 확인(13차): hook이 있는 27개 중 26개 `mapping=ok`, `end_sky`만 `Color` 미지원 | 주입 후 컴파일과 화면 확인 |
 | `Color` 매핑 (`gl_Color`) | 구현됨. 자동 검증(단위 테스트). 21차에서 `end_sky` 변형이 `guiPosition` 미선언으로 컴파일 실패(Iris 원본으로 대체). 전역 함수 안에서 읽는 varying을 넘기지 않던 추출기 문제라 고침(오프라인에서 `guiPosition`, `exitButton` 전달 확인) | 인게임 확인(`end_sky` 컴파일, 엔드 하늘 화면) |
-| `VS_CLIP` hook (waypoint 마커) | 인게임 확인(23차, Vulkan + BSL): waypoint 마커가 보임(사람이 확인). 컴파일 오류 없음, `sky_disc`와 `item` 변형 교체 확인(로그). 자동 검증(단위 테스트 4개) | 화면 밖 방향 가장자리 표시 세부, 평소 아이템과 하늘 원판 화면, `end_sky`, OpenGL |
-| Vulkan 변형 컴파일 실패 걸러내기 | 구현됨. Iris `finishCompilation` 전에 변형 컴파일 작업을 기다려, 실패한 변형만 버리고 Iris 원본을 씀(22차 문제 대응). 실패 상황 재현은 아직 안 함 | 인게임 확인(일부러 실패하는 변형으로 셰이더팩이 유지되는지) |
+| `VS_CLIP` hook (waypoint 마커) | 인게임 확인(23차 Vulkan, 24차 OpenGL, BSL): waypoint 마커가 보이고 OpenGL 화면도 정상(사람이 확인). 컴파일 오류 없음, `sky_disc`와 `item` 변형 교체 확인(로그). 자동 검증(단위 테스트 4개) | 화면 밖 방향 가장자리 표시 세부, `end_sky` |
+| 변형 컴파일 실패 걸러내기 | OpenGL(26차)과 Vulkan(27차) 모두 일부러 실패시킨 `sky_disc` 변형만 버리고 셰이더팩이 유지됨(로그). 백엔드 `finishCompilation` 맨 앞에서 확인한다. PoC `breakCompile`로 재현한다 | 실패 뒤 화면(해 주변 원판이 셰이더팩 원본 모습) |
 | 새 uniform 등록(Vulkan 배치) | 미구현. `GameTime`, `ColorModulator`, 안개 값을 쓰는 효과가 서버 팩에 없어 보류 | 필요한 효과가 생길 때 |
 | 셰이더팩 로드 시 미리 생성 | 구현됨. Vulkan + BSL에서 생성과 준비 오류 없음을 로그로 확인(3차) | OpenGL, 로드 시간 증가 분리 측정 |
 | 합성 폴백 변형 | 구현됨. replay 중에만 ShaderSynthesizer 반환값에 주입 | 해당 프로그램이 없는 셰이더팩으로 확인 |
