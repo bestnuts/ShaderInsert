@@ -21,6 +21,7 @@ import java.util.Set;
 /**
  * RenderSystem.getCompiledPipelineNullable 전체를 감싼다 (@WrapMethod).
  * Iris의 RETURN 주입보다 바깥에서 실행되므로 mixin priority 순서에 의존하지 않는다.
+ * 변형은 셰이더팩 로드 때 미리 만들어지므로({@link VariantManager}) 여기서는 조회만 한다.
  * <ol>
  *   <li>대상이 아니거나 변형이 없으면 원래 경로(Iris 오버라이드 포함)를 그대로 쓴다.</li>
  *   <li>변형이 있으면 Iris의 bypass 플래그를 잠시 켜서 바닐라 원본 파이프라인을 받는다.</li>
@@ -47,11 +48,7 @@ public final class PipelineSwapper {
 		}
 
 		ShaderKey key = IrisPipelines.getPipeline(iris, source);
-		if (key == null || key.isShadow()) {
-			return original.call(source, subpass);
-		}
-
-		ExtendedShader variant = VariantManager.getOrCreate(iris, source, key);
+		ExtendedShader variant = key == null ? null : VariantManager.get(iris, source, key);
 		if (variant == null) {
 			return original.call(source, subpass);
 		}

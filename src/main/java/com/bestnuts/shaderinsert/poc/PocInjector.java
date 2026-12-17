@@ -12,6 +12,7 @@ import java.util.regex.Pattern;
  *   <li>VS: gl_Position에 작은 물결 변형 (정점 단계 주입 확인용)</li>
  *   <li>FS: 출력 0번(대부분 albedo)에 붉은 틴트 (조각 단계 주입 확인용)</li>
  * </ul>
+ * 그림자 프로그램에는 정점 변형만 넣는다(그림자가 같은 위치를 따라가도록).
  * 실제 구현은 glsl-transformer AST 기반 hook 주입(design-b.md 3.2~3.3)으로 대체된다.
  */
 public final class PocInjector {
@@ -27,15 +28,19 @@ public final class PocInjector {
 	private PocInjector() {
 	}
 
-	public static ProgramSource inject(ProgramSource source) {
+	/**
+	 * @param includeFragment false면 정점 셰이더만 바꾼다 (그림자 프로그램).
+	 */
+	public static ProgramSource inject(ProgramSource source, boolean includeFragment) {
 		String vertex = source.getVertexSource()
 			.orElseThrow(() -> new IllegalStateException("program has no vertex source: " + source.getName()));
-		String fragment = source.getFragmentSource()
-			.orElseThrow(() -> new IllegalStateException("program has no fragment source: " + source.getName()));
+		String fragment = source.getFragmentSource().orElse(null);
+		if (includeFragment && fragment == null) {
+			throw new IllegalStateException("program has no fragment source: " + source.getName());
+		}
 
-		String output = findFragmentOutput(fragment);
-		String newVertex = wrapMain(vertex, VERTEX_EPILOGUE);
-		String newFragment = wrapMain(fragment, "    " + output + ".rgb *= vec3(1.0, 0.35, 0.35);\n");
+		String newVertex = injectVertex(vertex);
+		String newFragment = includeFragment ? injectFragment(fragment) : fragment;
 
 		return ProgramSourceInvoker.shaderinsert$new(
 			source.getName(),
@@ -46,6 +51,14 @@ public final class PocInjector {
 			newFragment,
 			source.getDirectives(),
 			source.getParent());
+	}
+
+	public static String injectVertex(String vertex) {
+		return wrapMain(vertex, VERTEX_EPILOGUE);
+	}
+
+	public static String injectFragment(String fragment) {
+		return wrapMain(fragment, "    " + findFragmentOutput(fragment) + ".rgb *= vec3(1.0, 0.35, 0.35);\n");
 	}
 
 	static String wrapMain(String glsl, String epilogue) {
