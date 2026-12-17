@@ -193,7 +193,7 @@ public final class EffectExtractor {
 		private void compareGlobals(String stage, Unit vanilla, Unit pack) {
 			for (Global global : pack.globals.values()) {
 				Global original = vanilla.globals.get(global.key);
-				if (original != null && global.kind != Kind.OTHER && !original.tokens.equals(global.tokens)) {
+				if (original != null && global.kind != Kind.OTHER && !original.tokens().equals(global.tokens())) {
 					unclassified.add(stage + ": changed vanilla declaration " + global.key);
 				}
 			}
@@ -520,18 +520,25 @@ public final class EffectExtractor {
 		final Kind kind;
 		final Set<String> defines;
 		final String text;
-		final List<String> tokens;
+		/** 큰 함수 원문은 토큰화도 비싸므로 비교나 의존성 계산에 쓸 때만 만든다 */
+		private @Nullable List<String> tokens;
 
 		Global(String key, Kind kind, Set<String> defines, String text) {
 			this.key = key;
 			this.kind = kind;
 			this.defines = defines;
 			this.text = text;
-			this.tokens = tokens(text);
+		}
+
+		List<String> tokens() {
+			if (tokens == null) {
+				tokens = EffectExtractor.tokens(text);
+			}
+			return tokens;
 		}
 
 		Set<String> identifiers() {
-			return tokens.stream().filter(EffectExtractor::isIdentifier).collect(Collectors.toSet());
+			return tokens().stream().filter(EffectExtractor::isIdentifier).collect(Collectors.toSet());
 		}
 	}
 
@@ -630,15 +637,20 @@ public final class EffectExtractor {
 		private CompoundStatement body;
 		/** 본문을 비운 분기와 그 이유 */
 		private final Map<Statement, String> emptied = new HashMap<>();
+		/** 파싱 전에 생략한 큰 함수 본문. 정의가 나오는 순서와 같다 */
+		private final Deque<String> elidedBodies = new ArrayDeque<>();
 
 		static Unit parse(ASTParser parser, String source, String label) throws ExtractionException {
+			// 큰 함수 본문은 분류에 쓰이지 않으므로 파싱하지 않고, 전역 텍스트를 만들 때 원문을 되돌린다(LargeFunctions).
+			LargeFunctions.Result elided = LargeFunctions.elide(source);
 			TranslationUnit tu;
 			try {
-				tu = parser.parseTranslationUnit(RootSupplier.DEFAULT, source);
+				tu = parser.parseTranslationUnit(RootSupplier.DEFAULT, elided.source());
 			} catch (RuntimeException e) {
 				throw new ExtractionException(label + ": parse failed: " + e.getMessage(), e);
 			}
 			Unit unit = new Unit();
+			unit.elidedBodies.addAll(elided.bodies());
 			CompoundStatement body = null;
 			int index = 0;
 			for (ExternalDeclaration declaration : tu.getChildren()) {
@@ -793,7 +805,16 @@ public final class EffectExtractor {
 		}
 
 		private void add(ExternalDeclaration declaration, int index) {
-			String text = ASTPrinter.printCompact(declaration).strip();
+			String text;
+			if (declaration instanceof FunctionDefinition definition && isElided(definition)) {
+				String body = elidedBodies.poll();
+				if (body == null) {
+					throw new IllegalStateException("elided function body without original text");
+				}
+				text = ASTPrinter.printCompact(definition.getFunctionPrototype()).strip() + " " + body;
+			} else {
+				text = ASTPrinter.printCompact(declaration).strip();
+			}
 			if (declaration instanceof FunctionDefinition definition) {
 				var prototype = definition.getFunctionPrototype();
 				String name = prototype.getName().getName();
@@ -864,6 +885,12 @@ public final class EffectExtractor {
 			} else {
 				put(new Global("other " + index, Kind.OTHER, Set.of(), text));
 			}
+		}
+
+		private static boolean isElided(FunctionDefinition definition) {
+			var statements = definition.getBody().getStatements();
+			return statements.size() == 1
+				&& ASTPrinter.printCompact(statements.get(0)).strip().equals(LargeFunctions.MARKER + "();");
 		}
 
 		private void put(Global global) {
