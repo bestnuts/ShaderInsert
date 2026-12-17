@@ -11,6 +11,7 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -19,7 +20,11 @@ import java.util.Map;
  * <p>
  * 파이프라인의 버텍스, 프래그먼트 셰이더 중 하나라도 리소스팩이 바꿨으면, 양쪽을 include 펼치기와 그 파이프라인의 define으로
  * 전처리한 뒤 {@link EffectExtractor}로 비교한다. 같은 셰이더 쌍과 매크로 조합은 한 번만 계산한다.
- * 캐시는 스캔 결과 단위다. 리소스 리로드로 스캔 결과가 바뀌면 비운다.
+ * 이 캐시는 스캔 결과 단위라 리소스 리로드로 스캔 결과가 바뀌면 비운다.
+ * <p>
+ * 추출(파싱과 비교)은 전처리 결과가 같으면 결과도 같으므로, 전처리된 소스 네 개를 키로 한 캐시를 따로 둔다.
+ * 이 캐시는 스캔이 바뀌어도 유지해서, 매크로만 다르고 결과 소스가 같은 파이프라인과 같은 서버에 다시 들어갈 때의 추출을 건너뛴다.
+ * glsl-transformer는 스레드 간 공유 상태가 있어 Iris 변환과 동시에 돌릴 수 없으므로 추출은 렌더 스레드에서 한다.
  */
 public final class EffectCatalog {
 	private EffectCatalog() {
@@ -27,8 +32,18 @@ public final class EffectCatalog {
 
 	/** 한 파이프라인의 추출 결과. 실패하면 effects는 null이고 error에 원인이 있다. */
 	public record Outcome(Identifier vertex, Identifier fragment, @Nullable ProgramEffects effects, @Nullable String error,
-						  long nanos) {
+						  long nanos, boolean reused) {
 	}
+
+	/** 전처리된 바닐라와 팩의 버텍스, 프래그먼트 소스 */
+	private record Texts(String vanillaVertex, String packVertex, String vanillaFragment, String packFragment) {
+	}
+
+	/** 추출 결과 또는 실패 원인 */
+	private record Extracted(@Nullable ProgramEffects effects, @Nullable String error) {
+	}
+
+	private static final int MAX_EXTRACTED = 256;
 
 	private record Key(Identifier vertex, Identifier fragment, Map<String, String> macros) {
 	}
@@ -36,6 +51,12 @@ public final class EffectCatalog {
 	private static final Object LOCK = new Object();
 	private static ShaderScanResult cachedFor = ShaderScanResult.EMPTY;
 	private static final Map<Key, Outcome> CACHE = new HashMap<>();
+	private static final Map<Texts, Extracted> EXTRACTED = new LinkedHashMap<>(16, 0.75f, true) {
+		@Override
+		protected boolean removeEldestEntry(Map.Entry<Texts, Extracted> eldest) {
+			return size() > MAX_EXTRACTED;
+		}
+	};
 
 	/**
 	 * 파이프라인이 쓰는 셰이더를 리소스팩이 바꾸지 않았으면 null. 결과는 스캔 결과가 바뀔 때까지 캐시된다.
@@ -78,14 +99,30 @@ public final class EffectCatalog {
 		try {
 			Sources vertex = sources(scan, key.vertex, ShaderType.VERTEX, vertexOverride);
 			Sources fragment = sources(scan, key.fragment, ShaderType.FRAGMENT, fragmentOverride);
-			ProgramEffects effects = EffectExtractor.extract(
+			Texts texts = new Texts(
 				preprocess(scan.includes().expandVanilla(vertex.vanilla).text(), key.macros, "vanilla " + key.vertex),
 				preprocess(scan.includes().expandEffective(vertex.pack).text(), key.macros, "pack " + key.vertex),
 				preprocess(scan.includes().expandVanilla(fragment.vanilla).text(), key.macros, "vanilla " + key.fragment),
 				preprocess(scan.includes().expandEffective(fragment.pack).text(), key.macros, "pack " + key.fragment));
-			return new Outcome(key.vertex, key.fragment, effects, null, System.nanoTime() - start);
+			Extracted extracted;
+			synchronized (LOCK) {
+				extracted = EXTRACTED.get(texts);
+			}
+			boolean reused = extracted != null;
+			if (extracted == null) {
+				try {
+					extracted = new Extracted(EffectExtractor.extract(texts.vanillaVertex, texts.packVertex,
+						texts.vanillaFragment, texts.packFragment), null);
+				} catch (EffectExtractor.ExtractionException | RuntimeException e) {
+					extracted = new Extracted(null, e.getMessage());
+				}
+				synchronized (LOCK) {
+					EXTRACTED.put(texts, extracted);
+				}
+			}
+			return new Outcome(key.vertex, key.fragment, extracted.effects, extracted.error, System.nanoTime() - start, reused);
 		} catch (EffectExtractor.ExtractionException | RuntimeException e) {
-			return new Outcome(key.vertex, key.fragment, null, e.getMessage(), System.nanoTime() - start);
+			return new Outcome(key.vertex, key.fragment, null, e.getMessage(), System.nanoTime() - start, false);
 		}
 	}
 
@@ -123,7 +160,7 @@ public final class EffectCatalog {
 
 	/** 추출 결과 한 줄 요약. */
 	public static String summary(Outcome outcome) {
-		String time = String.format("%.1f ms", outcome.nanos() / 1e6);
+		String time = String.format("%.1f ms%s", outcome.nanos() / 1e6, outcome.reused() ? ", reused" : "");
 		if (outcome.effects() == null) {
 			return "failed (" + time + "): " + outcome.error();
 		}
