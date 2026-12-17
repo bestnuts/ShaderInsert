@@ -11,20 +11,43 @@
 
 ## 자동 검증 기준선
 
-- 2026-12-17: `gradlew build` 통과. 테스트 없음. 게임 실행은 아직 하지 않았습니다.
+- 2026-12-17: `gradlew build` 통과. 테스트 없음.
+- 2026-12-17 인게임 1차 실행(HyperFarm 런처, Vulkan, BSL v10.1.9): mixin 적용, 크래시 없음.
+  첫 드로우 시점에 변형을 만들다가 Iris가 `world attachments were sealed before shader discovery finished`로
+  등록을 거부해서, 변형은 만들어지지 않고 Iris 원본으로 대체됐습니다. 대체 경로 자체는 설계대로 동작했습니다.
+  이 결과로 변형 생성을 셰이더팩 로드 시점으로 옮겼습니다(아래 표).
+- 2026-12-17 인게임 2차 실행(같은 환경): 로드 시점 생성으로 seal 오류는 사라졌습니다.
+  대신 변형이 원본과 같은 프로그램 이름으로 등록되어 `duplicate attachment program`으로 6개 모두 거부됐고,
+  Iris 원본으로 대체됐습니다(크래시 없음). 변형에 고유 이름(`<원본>__si_<파이프라인>`)을 붙이도록 고쳤습니다.
+  `entity_cutout`은 ENTITIES_CUTOUT(_DIFFUSE), BLOCK_ENTITY_DIFFUSE, HAND_CUTOUT_DIFFUSE, HAND_WATER_DIFFUSE,
+  SHADOW_ENTITIES_CUTOUT 키에 매핑되는 것을 로그로 확인했습니다.
+- 2026-12-17 인게임 3차 실행(같은 환경): 변형 6개(PROGRAM 5, SHADOW 1)가 모두 생성되고 prepare/preparePipelines에서도
+  오류가 없었습니다. 파이프라인 생성 시작부터 변형 생성 완료까지 약 2초(Iris 자체 컴파일 포함, 분리 측정 전).
+  화면 결과(틴트, 물결, 그림자)는 사람이 확인하기 전까지 확인 대기입니다.
+- 2026-12-17 인게임 4차 실행(Vulkan, BSL v10.1.9, 대상 entity_cutout + entity_translucent): 변형 11개 생성.
+  교체 진단 로그에서 ENTITIES_CUTOUT(_DIFFUSE), ENTITIES_TRANSLUCENT, BE_TRANSLUCENT, BLOCK_ENTITY_DIFFUSE,
+  HAND_CUTOUT_DIFFUSE, SHADOW_ENTITIES_CUTOUT 모두 hit. 주입 소스 덤프에서 main 감싸기와 출력 0번 틴트를 확인했습니다.
+  그러나 화면에는 변화가 없었습니다(사람 확인). 원인: Iris `WorldRenderPass.overridePipeline`이 월드 패스에서
+  파이프라인을 설정할 때 `ShaderMap.getShader`로 셰이더를 다시 찾고, 결과가 다르면 Iris 원본으로 덮어씁니다.
+  `getCompiledPipelineNullable` 교체만으로는 변형이 드로우까지 남지 않습니다.
+  `WorldRenderPassMixin`으로 이 재조회 결과를 변형으로 바꾸도록 수정했습니다.
+- 2026-12-17 인게임 5차 실행(Vulkan, BSL v10.1.9): `WorldRenderPassMixin` 적용 후 엔티티에 PoC 효과가 화면에 적용됨을
+  사람이 확인했습니다(인게임 확인). 물결과 그림자 일치, 같은 키를 쓰는 비대상 파이프라인(갑옷, 아이템) 유지,
+  OpenGL은 아직 확인 대기입니다.
 - Mixin 대상 시그니처는 Iris 1.12.4+mc26.4 jar와 26.4 client jar 바이트코드(`javap`)로 대조했습니다.
 
 ## 주요 현황
 
 | 항목 | 현재 상태 | 남은 확인 |
 | --- | --- | --- |
-| ShaderCreator 인자 기록과 replay | 구현됨, 빌드 통과 | 인게임에서 mixin 적용 여부 |
-| `(RenderPipeline, ShaderKey)` 변형 교체 | 구현됨(`@WrapMethod` + bypass) | 대상 파이프라인만 바뀌는지 인게임 확인 |
-| PoC 주입(VS 물결, FS 틴트) | 구현됨(정규식) | OpenGL 인게임 확인, Vulkan 인게임 확인 |
-| 변형 실패 시 Iris 원본 대체 | 구현됨 | 일부러 실패시키는 경우의 동작 확인 |
+| ShaderCreator 인자 기록과 replay | 인게임 확인(5차, Vulkan): create 경로로 만든 변형이 화면에 적용됨 | createShadow 화면 확인, createFallback, createFallbackShadow 경로 |
+| `(RenderPipeline, ShaderKey)` 변형 교체 | 인게임 확인(5차, Vulkan + BSL): 드로우 시점 재조회(`WorldRenderPassMixin`)까지 교체해야 화면에 반영됨 | 같은 키의 비대상 파이프라인 유지 화면 확인, OpenGL |
+| PoC 주입(VS 물결, FS 틴트) | 인게임 확인(5차, Vulkan): 엔티티에 효과 적용 | 물결 세부 확인, OpenGL 인게임 확인 |
+| 변형 실패 시 Iris 원본 대체 | 인게임 확인(1차, Vulkan): 생성 실패 시 크래시 없이 Iris 원본으로 그림 | prepare 단계 실패 시 동작 |
 | 셰이더팩 리로드 시 변형 정리 | 구현됨(`destroy` HEAD) | 리로드 반복 시 누수와 크래시 여부 |
-| 그림자 변형 | 미구현 | - |
+| 그림자 변형 | 구현됨. SHADOW 키에 정점 변형만 주입 | 그림자가 물결을 따라가는지 화면 확인 |
 | 리소스팩 스캔(바닐라 해시 비교, 매니페스트) | 미구현 | - |
 | AST 기반 효과 추출과 주입 | 미구현 | - |
 | 새 uniform 등록(Vulkan 배치) | 미구현 | - |
-| 셰이더팩 로드 시 미리 컴파일 | 미구현(현재는 처음 그릴 때 컴파일) | 끊김 측정 |
+| 셰이더팩 로드 시 미리 생성 | 구현됨. Vulkan + BSL에서 생성과 준비 오류 없음을 로그로 확인(3차) | OpenGL, 로드 시간 증가 분리 측정 |
+| 합성 폴백 변형 | 구현됨. replay 중에만 ShaderSynthesizer 반환값에 주입 | 해당 프로그램이 없는 셰이더팩으로 확인 |

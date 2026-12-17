@@ -95,6 +95,12 @@
   Iris의 폴백 프로그램 해석(gbuffers_entities 없음 → textured_lit …)을 그대로 따르고, 합성된 폴백(`createFallback`)에도 대응한다.
 - 바꿔 끼우기: `getCompiledPipelineNullable` RETURN mixin. **Iris보다 나중에 실행**(낮은 priority)되도록 해서,
   Iris가 고른 키를 그대로 받아 변형이 있을 때만 교체한다. 손(hand) 렌더처럼 실행 중에 키가 바뀌는 경우도 그대로 따라간다.
+- **드로우 시점 재조회**: Iris `WorldRenderPass.overridePipeline`은 월드 패스에 파이프라인을 설정할 때
+  `IrisPipelines.getPipeline(iris, source, phase)`와 `ShaderMap.getShader`로 셰이더를 다시 찾고, 결과가 다르면 원본으로 덮어쓴다.
+  따라서 이 `getShader` 결과도 같은 (파이프라인, 키)의 변형으로 바꿔야 한다(`WorldRenderPassMixin`).
+- **생성 시점 제약**: Iris `WorldRenderTargets`는 첫 attachment plan 조회 때 프로그램 등록을 막는다.
+  따라서 변형은 `IrisRenderingPipeline` 생성자에서 `ShaderMap` 생성 직후에 만들고, 준비(prepare)는 Iris와 같은 시점에 한다.
+  렌더 중 지연 생성은 할 수 없다.
 - 셰이더팩 로드나 리소스 리로드 때 변형 맵을 다시 만든다(`Iris.reload()` 이벤트 연동).
 
 ## 4. OpenGL / Vulkan 호환

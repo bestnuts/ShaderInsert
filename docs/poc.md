@@ -7,12 +7,21 @@
 ## 구조
 | 클래스 | 역할 |
 |---|---|
-| `mixin/ShaderCreatorMixin` | Iris `ShaderCreator.create` 인자를 `ShaderRecipe`로 기록 |
-| `iris/ShaderRecipe` | 기록한 인자 + 소스만 바꿔서 replay |
-| `poc/PocInjector` | 하드코딩 주입: VS `gl_Position` 물결, FS 출력 0번 붉은 틴트 |
-| `iris/VariantManager` | `(RenderPipeline, ShaderKey)`별 변형을 처음 요청될 때 만들고 캐시. 실패하면 Iris 원본 사용 |
+| `mixin/ShaderCreatorMixin` | Iris `ShaderCreator`의 create / createShadow / createFallback / createFallbackShadow 호출을 `@WrapMethod`로 기록 |
+| `iris/ShaderRecipe` | 기록한 호출(Operation) + 소스만 바꿔서 replay |
+| `poc/PocInjector` | 하드코딩 주입: VS `gl_Position` 물결, FS 출력 0번 붉은 틴트. 그림자 프로그램은 VS만 |
+| `mixin/ShaderSynthesizerMixin` | 합성 폴백 replay 중에만 `ShaderSynthesizer.vsh/fsh` 반환값에 주입 |
+| `mixin/IrisRenderingPipelineMixin` | 생성자에서 `shaderMap` 대입 직후 변형 생성, `destroy`에서 정리 |
+| `mixin/IrisPipelinesInvoker` + `IrisPipelinesMixin` | Iris 매핑 전체 순회, Iris와 같은 시점에 prepare / preparePipelines |
+| `iris/VariantManager` | `(RenderPipeline, ShaderKey)`별 변형 생성, 준비, 조회, 정리. 실패한 변형만 버리고 Iris 원본 사용 |
 | `mixin/RenderSystemMixin` + `iris/PipelineSwapper` | `@WrapMethod`로 `getCompiledPipelineNullable` 전체를 감싼다. 변형이 있으면 `ImmediateState.bypass`로 바닐라 원본을 받은 뒤 `variant.override(...)` |
-| `mixin/IrisRenderingPipelineMixin` | 셰이더팩 파괴 시 변형 정리 |
+
+### 변형 생성 시점 (중요)
+Iris의 `WorldRenderTargets`는 처음 attachment plan을 조회하는 순간 프로그램 등록을 막는다.
+`ExtendedShader` 생성자가 등록을 하므로, 변형은 **Iris 생성자에서 `ShaderMap`이 만들어진 직후**에만 만들 수 있다.
+첫 드로우 시점에 만들면 `world attachments were sealed before shader discovery finished`로 실패한다(1차 인게임 실행에서 확인).
+또 `WorldRenderTargets`는 프로그램 이름을 등록 키로 쓰므로, 변형은 원본과 다른 이름(`<원본>__si_<파이프라인>`)으로 replay한다.
+같은 이름이면 `duplicate attachment program`으로 거부된다(2차 인게임 실행에서 확인).
 
 ## 실행
 ```
@@ -24,13 +33,21 @@
 3. 옵션 → 비디오 설정 → Graphics API에서 OpenGL과 Vulkan을 바꿔 가며 같은 결과가 나오는지 확인한다.
 4. 로그 확인:
    - `[pipelines] minecraft:pipeline/... -> KEY (target=...)`: 실제 파이프라인 ID와 Iris 키 목록
-   - `variant compiled from program 'gbuffers_...'`: 변형 생성 성공
+   - `Built N variant program(s)`: 셰이더팩 로드 때 만든 변형 수
+   - `[... -> KEY] variant built from gbuffers_... (PROGRAM|SHADOW|FALLBACK)`: 변형 생성 성공
    - `variant failed`: 실패 원인 (이 경우 Iris 원본으로 자동 대체)
 
-대상 변경: `-Dshaderinsert.poc.targets=entity_cutout,item_cutout` (build.gradle.kts의 `loom.runs.client`)
+### PoC 설정
+`config/shaderinsert-poc.properties`가 우선하고, 값이 비어 있으면 JVM 시스템 속성(`-Dshaderinsert.poc.*`), 그다음 기본값을 쓴다.
+파일이 없으면 첫 실행 때 기본값으로 만든다. JVM 인자를 넣을 수 없는 런처에서는 이 파일을 고친 뒤 게임을 다시 시작한다.
+
+```properties
+targets=entity_cutout,item_cutout
+logPipelines=true
+```
+
+개발 실행(`runClient`)은 `build.gradle.kts`의 `loom.runs.client` JVM 인자로도 지정할 수 있다.
 
 ## 알려진 PoC 한계
-- 그림자 패스 변형은 아직 없다(정점 물결이 그림자에는 반영되지 않음).
-- 셰이더팩에 해당 gbuffers 프로그램이 없어서 Iris가 합성 폴백을 쓰면 recipe가 없어 건너뛴다.
 - 주입은 정규식 기반이다. 실제 구현은 glsl-transformer AST로 교체한다.
-- 변형은 처음 그릴 때 컴파일되므로 한 번 끊김(hitch)이 생길 수 있다. 셰이더팩 로드 시 미리 컴파일하는 방식으로 개선할 예정이다.
+- 변형 수만큼 셰이더팩 로드 시간이 늘어난다(측정 전).

@@ -45,6 +45,7 @@ Mixin 대상 메서드와 필드, `@At(INVOKE)` 호출, Iris 내부 클래스 �
 - `RenderSystem.getCompiledPipelineNullable` 시그니처와 오버로드 여부 (`@WrapMethod`는 이름으로 찾습니다)
 - `ProgramSource` private 생성자, `ExtendedShader.override/prepare/preparePipelines`, `IrisPipelines.getPipeline`
 - `ImmediateState.bypass` / `temporarilyIgnorePass`, `IrisRenderingPipeline.destroy`
+- `WorldRenderPass.overridePipeline` 안의 `ShaderMap.getShader` 호출 (드로우 시점 재조회, `WorldRenderPassMixin`)
 
 Iris 버전은 `gradle.properties`와 `fabric.mod.json`의 `depends.iris`에 고정합니다. 바꿀 때는 위 대조를 다시 합니다.
 
@@ -61,7 +62,8 @@ Iris 버전은 `gradle.properties`와 `fabric.mod.json`의 `depends.iris`에 고
 
 `-Pshaderinsert.graphics`(`default`, `opengl`, `vulkan`)는 Minecraft에 `--graphicsBackend`를 넘깁니다.
 Iris는 이 인자가 아니라 `run/options.txt`의 `preferredGraphicsBackend`를 읽으므로, Vulkan을 확인할 때는 그 값도 맞춥니다.
-PoC 대상과 로그는 `build.gradle.kts`의 `loom.runs.client` JVM 인자(`shaderinsert.poc.*`)로 조정합니다.
+PoC 대상과 로그는 `config/shaderinsert-poc.properties`(우선) 또는 JVM 인자 `-Dshaderinsert.poc.*`로 조정합니다.
+외부 런처에서 확인할 때는 설정 파일을 씁니다.
 
 ## 작업 규칙
 
