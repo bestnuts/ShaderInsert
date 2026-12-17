@@ -5,6 +5,7 @@ import com.bestnuts.shaderinsert.mixin.IrisPipelinesInvoker;
 import com.bestnuts.shaderinsert.poc.PocConfig;
 import com.bestnuts.shaderinsert.poc.PocDebug;
 import com.bestnuts.shaderinsert.poc.PocInjector;
+import com.bestnuts.shaderinsert.resource.EffectCatalog;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
 import net.irisshaders.iris.pipeline.IrisRenderingPipeline;
 import net.irisshaders.iris.pipeline.programs.ExtendedShader;
@@ -13,10 +14,15 @@ import net.irisshaders.iris.shaderpack.programs.ProgramSource;
 import net.irisshaders.iris.vertices.IrisVertexFormats;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 파이프라인별 전용 변형 프로그램을 관리한다.
@@ -55,6 +61,7 @@ public final class VariantManager {
 	}
 
 	public static void buildVariants(IrisRenderingPipeline iris) {
+		logEffects(iris);
 		Map<VariantKey, ExtendedShader> variants = new LinkedHashMap<>();
 		IrisPipelinesInvoker.shaderinsert$forEachMapping(iris, (pipeline, key) -> {
 			if (key == null || !PocConfig.isTarget(pipeline)) {
@@ -70,6 +77,52 @@ public final class VariantManager {
 		});
 		VARIANTS.put(iris, variants);
 		ShaderInsertClient.LOGGER.info("Built {} variant program(s) for shaderpack pipeline", variants.size());
+	}
+
+	/**
+	 * 셰이더팩이 덮어쓰는 파이프라인 중 리소스팩이 셰이더를 바꾼 것마다 효과를 뽑아 로그로 남긴다.
+	 * 아직 주입에는 쓰지 않는다(분류 결과를 실제 define과 리소스 스택으로 확인하는 단계).
+	 */
+	private static void logEffects(IrisRenderingPipeline iris) {
+		Set<RenderPipeline> pipelines = Collections.newSetFromMap(new IdentityHashMap<>());
+		IrisPipelinesInvoker.shaderinsert$forEachMapping(iris, (pipeline, key) -> pipelines.add(pipeline));
+		long start = System.nanoTime();
+		int resolved = 0;
+		int failed = 0;
+		List<RenderPipeline> sorted = new ArrayList<>(pipelines);
+		sorted.sort(Comparator.comparing(p -> p.getLocation().toString()));
+		for (RenderPipeline pipeline : sorted) {
+			EffectCatalog.Outcome outcome;
+			try {
+				outcome = EffectCatalog.resolve(pipeline);
+			} catch (RuntimeException | LinkageError e) {
+				// 추출 실패가 셰이더팩 로드를 막으면 안 된다. 라이브러리 클래스를 못 찾는 경우도 여기서 막는다.
+				ShaderInsertClient.LOGGER.error("[effects] {}: extraction crashed", pipeline.getLocation(), e);
+				failed++;
+				continue;
+			}
+			if (outcome == null) {
+				continue;
+			}
+			resolved++;
+			if (outcome.effects() == null) {
+				failed++;
+				ShaderInsertClient.LOGGER.warn("[effects] {} ({}, {}): {}", pipeline.getLocation(), outcome.vertex(),
+					outcome.fragment(), EffectCatalog.summary(outcome));
+				continue;
+			}
+			ShaderInsertClient.LOGGER.info("[effects] {} ({}, {}): {}", pipeline.getLocation(), outcome.vertex(),
+				outcome.fragment(), EffectCatalog.summary(outcome));
+			for (String line : EffectCatalog.details(outcome)) {
+				if (PocConfig.LOG_PIPELINES) {
+					ShaderInsertClient.LOGGER.info("[effects]   {}", line);
+				} else {
+					ShaderInsertClient.LOGGER.debug("[effects]   {}", line);
+				}
+			}
+		}
+		ShaderInsertClient.LOGGER.info("[effects] {} of {} shaderpack pipeline(s) use resource pack shaders, {} failed ({} ms)",
+			resolved, pipelines.size(), failed, (System.nanoTime() - start) / 1_000_000);
 	}
 
 	@Nullable
@@ -172,4 +225,5 @@ public final class VariantManager {
 		}
 		RECIPES.remove(iris);
 	}
+
 }

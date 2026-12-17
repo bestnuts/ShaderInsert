@@ -39,8 +39,9 @@ public final class ResourceScanner {
 	public static void scan(ResourceManager resources) {
 		try {
 			Map<Identifier, List<Resource>> stacks = resources.listResourceStacks(SHADER_ROOT, ResourceScanner::isShaderFile);
-			ShaderScanResult result = new ShaderScanResult(scanShaders(stacks), readIncludes(stacks),
-				readManifests(resources));
+			Map<Identifier, String> unchanged = new HashMap<>();
+			ShaderScanResult result = new ShaderScanResult(scanShaders(stacks, unchanged), readIncludes(stacks),
+				readManifests(resources), Map.copyOf(unchanged));
 			latest = result;
 			log(result);
 		} catch (RuntimeException e) {
@@ -49,7 +50,7 @@ public final class ResourceScanner {
 		}
 	}
 
-	private static List<ShaderOverride> scanShaders(Map<Identifier, List<Resource>> stacks) {
+	private static List<ShaderOverride> scanShaders(Map<Identifier, List<Resource>> stacks, Map<Identifier, String> unchanged) {
 		List<ShaderOverride> overrides = new ArrayList<>();
 		for (Map.Entry<Identifier, List<Resource>> entry : stacks.entrySet()) {
 			List<Resource> stack = entry.getValue();
@@ -58,12 +59,11 @@ public final class ResourceScanner {
 			}
 			// 스택은 낮은 우선순위부터 쌓인다. 마지막이 실제로 적용되는 파일이다.
 			Resource top = stack.getLast();
-			if (isVanilla(top)) {
-				continue;
-			}
-			ShaderOverride override = compare(entry.getKey(), top, findVanilla(stack));
+			ShaderOverride override = isVanilla(top) ? null : compare(entry.getKey(), top, findVanilla(stack));
 			if (override != null) {
 				overrides.add(override);
+			} else if (!entry.getKey().getPath().startsWith(INCLUDE_PREFIX)) {
+				read(entry.getKey(), top, entry.getKey(), unchanged);
 			}
 		}
 		overrides.sort(Comparator.comparing(o -> o.location().toString()));
@@ -107,7 +107,7 @@ public final class ResourceScanner {
 		return new ShaderIncludes(Map.copyOf(effective), Map.copyOf(vanilla));
 	}
 
-	private static void read(Identifier location, Resource resource, String name, Map<String, String> into) {
+	private static <K> void read(Identifier location, Resource resource, K name, Map<K, String> into) {
 		try {
 			into.put(name, normalize(resource.readAllAsString()));
 		} catch (IOException e) {
