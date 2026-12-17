@@ -11,7 +11,8 @@
     "ProgramSourceInvoker",
     "RenderSystemMixin",
     "ShaderCreatorMixin",
-    "ShaderSynthesizerMixin"
+    "ShaderSynthesizerMixin",
+    "WorldRenderPassMixin"
   ],
   "injectors": {
     "defaultRequire": 1
