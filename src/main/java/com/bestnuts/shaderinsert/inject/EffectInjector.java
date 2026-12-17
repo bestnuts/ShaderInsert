@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -46,11 +47,14 @@ public final class EffectInjector {
 	}
 
 	private static final Pattern MAIN = Pattern.compile("\\bvoid\\s+main\\s*\\(\\s*(?:void)?\\s*\\)");
-	private static final Pattern HEADER_LINE = Pattern.compile("^\\s*#\\s*(version|extension)\\b.*$", Pattern.MULTILINE);
+	// \\s*는 줄바꿈을 넘어가 큰 소스에서 역추적이 커지므로 같은 줄 안의 공백만 본다.
+	private static final Pattern HEADER_LINE = Pattern.compile("^[ \\t]*#[ \\t]*(?:version|extension)\\b[^\\r\\n]*",
+		Pattern.MULTILINE);
 	private static final Pattern INPUT_DECLARATION = Pattern.compile(
 		"^\\s*(?:layout\\s*\\([^)]*\\)\\s*)?(?:in|attribute)\\b");
 	/** Iris가 셰이더팩 원문에서 거부하는 이름(TransformPatcher internalPrefixes) */
 	private static final Pattern RESERVED = Pattern.compile("\\b(?:iris_\\w*|irisMain|moj_import)\\b");
+	private static final Pattern UNIFORM_MAT4 = Pattern.compile("\\buniform\\s+mat4\\s+([^;]*);");
 	private static final Pattern FTRANSFORM = Pattern.compile("\\bftransform\\s*\\(\\s*\\)");
 	private static final Pattern IDENTIFIER = Pattern.compile("\\b[A-Za-z_][A-Za-z0-9_]*\\b");
 	private static final Pattern ALBEDO_SAMPLER = Pattern.compile(
@@ -86,7 +90,8 @@ public final class EffectInjector {
 		List<String> assignments = new ArrayList<>();
 		String code = pack;
 		if (stage.hooks().contains(Hook.VS_INPUT)) {
-			for (Map.Entry<String, String> entry : stage.inputReplacements().entrySet()) {
+			// 실행마다 같은 소스가 나오도록 이름순으로 넣는다(Map.of는 순회 순서가 실행마다 다르다).
+			for (Map.Entry<String, String> entry : new TreeMap<>(stage.inputReplacements()).entrySet()) {
 				List<InputSlot> slots = INPUT_SLOTS.get(entry.getKey());
 				if (slots == null) {
 					throw new InjectionException("no injection point for vertex input " + entry.getKey());
@@ -117,8 +122,7 @@ public final class EffectInjector {
 		}
 		String used = String.join("\n", stage.prologue()) + "\n" + String.join("\n", assignments);
 		for (String uniform : SymbolMapper.PACK_UNIFORMS) {
-			if (containsIdentifier(used, uniform)
-				&& !Pattern.compile("\\buniform\\s+mat4\\b[^;]*\\b" + uniform + "\\b").matcher(pack).find()) {
+			if (containsIdentifier(used, uniform) && !declaresUniform(pack, uniform)) {
 				header.add("uniform mat4 " + uniform + ";");
 			}
 		}
@@ -213,6 +217,17 @@ public final class EffectInjector {
 		return lines.stream().map(line -> "    " + line).toList();
 	}
 
+	/** {@code uniform mat4 a, name;}처럼 선언했는지. 선언 문장 하나 안에서만 찾는다 */
+	private static boolean declaresUniform(String code, String name) {
+		Matcher declaration = UNIFORM_MAT4.matcher(code);
+		while (declaration.find()) {
+			if (containsIdentifier(declaration.group(1), name)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	static boolean containsIdentifier(String code, String name) {
 		return Pattern.compile("(?<![.\\w])" + Pattern.quote(name) + "\\b").matcher(code).find();
 	}
@@ -224,7 +239,8 @@ public final class EffectInjector {
 			if (out.length() > 0) {
 				out.append('\n');
 			}
-			if (INPUT_DECLARATION.matcher(line).find()) {
+			// 대부분의 줄에는 바꿀 이름이 없다. 식별자 정규식은 이름이 있는 줄에만 돌린다.
+			if (!line.contains(from) || INPUT_DECLARATION.matcher(line).find()) {
 				out.append(line);
 				continue;
 			}
