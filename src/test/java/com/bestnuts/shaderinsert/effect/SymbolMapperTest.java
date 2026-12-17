@@ -26,8 +26,8 @@ class SymbolMapperTest {
 			Map.of("Position", "pos"), null, List.of("Position", "ProjMat", "TextureMat", "UV0"),
 			Hook.VS_INPUT, Hook.VS_VARYING);
 		StageEffects fragment = stage(List.of(),
-			List.of("vec2 uv = markerIn;", "if (uv.x > float(textureSize(Sampler0, 0).x) || GameTime < 0.0) { discard; }"),
-			Map.of(), "uv", List.of("Sampler0", "GameTime"), Hook.FS_DISCARD, Hook.FS_UV);
+			List.of("vec2 uv = markerIn;", "if (uv.x > float(textureSize(Sampler0, 0).x) || ModelViewMat[0][0] < 0.0) { discard; }"),
+			Map.of(), "uv", List.of("Sampler0", "ModelViewMat"), Hook.FS_DISCARD, Hook.FS_UV);
 		ProgramEffects effects = new ProgramEffects(vertex, fragment,
 			List.of(new Varying("marker", "markerIn", "flat", "vec2", "", true)), List.of(), List.of());
 
@@ -37,12 +37,12 @@ class SymbolMapperTest {
 		assertEquals(List.of("const float si_SCALE = 2.0;", "vec3 si_lift(vec3 si_p) { return si_p * si_SCALE; }"),
 			mapped.vertex().globals());
 		assertEquals(List.of("vec3 si_pos = si_lift(gl_Vertex.xyz);",
-				"si_marker = si_pos.xy * iris_ProjMat[0][0] + iris_transforms.TextureMat[0].xy + gl_MultiTexCoord0.xy;"),
+				"si_marker = si_pos.xy * gl_ProjectionMatrix[0][0] + gl_TextureMatrix[0][0].xy + gl_MultiTexCoord0.xy;"),
 			mapped.vertex().prologue());
 		assertEquals(Map.of("Position", "si_pos"), mapped.vertex().inputReplacements());
 		assertFalse(mapped.vertex().usesAlbedoSampler());
 		assertEquals(List.of("vec2 si_uv = si_marker;",
-				"if (si_uv.x > float(textureSize(texture, 0).x) || iris_globalInfo.GameTime < 0.0) { discard; }"),
+				"if (si_uv.x > float(textureSize(texture, 0).x) || gl_ModelViewMatrix[0][0] < 0.0) { discard; }"),
 			mapped.fragment().prologue());
 		assertEquals("si_uv", mapped.fragment().uvReplacement());
 		assertTrue(mapped.fragment().usesAlbedoSampler());
@@ -52,10 +52,28 @@ class SymbolMapperTest {
 	}
 
 	@Test
+	void shadowPassUndoesShadowModelViewAroundTheEffect() {
+		StageEffects vertex = stage(List.of(),
+			List.of("vec3 pos = Position - vec3(0.0, 1024.0, 0.0);", "bool world = ProjMat[2][3] != 0.0 && ModelViewMat[0][0] > -2.0;"),
+			Map.of("Position", "pos"), null, List.of("Position", "ProjMat", "ModelViewMat"), Hook.VS_INPUT);
+		ProgramEffects effects = new ProgramEffects(vertex, stage(List.of(), List.of(), Map.of(), null, List.of()),
+			List.of(), List.of(), List.of());
+
+		SymbolMapper.Mapped mapped = SymbolMapper.map(effects, "gtexture", "tex", true);
+
+		assertTrue(mapped.ok(), mapped.unsupported().toString());
+		// Iris 그림자 패스의 정점은 그림자 시점 좌표라 카메라 기준 월드 좌표로 되돌려 효과에 넘기고, 결과는 다시 그림자 시점으로 보낸다.
+		assertEquals(List.of("vec3 si_pos = (shadowModelViewInverse * gl_Vertex).xyz - vec3(0.0, 1024.0, 0.0);",
+				"bool si_world = gbufferProjection[2][3] != 0.0 && gbufferModelView[0][0] > -2.0;"),
+			mapped.vertex().prologue());
+		assertEquals(Map.of("Position", "(shadowModelView * vec4(si_pos, 1.0)).xyz"), mapped.vertex().inputReplacements());
+	}
+
+	@Test
 	void unknownVanillaSymbolsAndNewUniformsAreUnsupported() {
 		StageEffects vertex = stage(List.of("uniform sampler2D MaskSampler;"),
-			List.of("vec3 n = Light0_Direction + vec3(texture(MaskSampler, UV0).r);"), Map.of("Position", "n"), null,
-			List.of("Light0_Direction", "UV0"), Hook.VS_INPUT);
+			List.of("vec3 n = Light0_Direction + vec3(texture(MaskSampler, UV0).r) * GameTime;"), Map.of("Position", "n"), null,
+			List.of("Light0_Direction", "UV0", "GameTime"), Hook.VS_INPUT);
 		StageEffects fragment = stage(List.of(), List.of("if (Position.x > 0.0) { discard; }"), Map.of(), null,
 			List.of("Position"), Hook.FS_DISCARD);
 		ProgramEffects effects = new ProgramEffects(vertex, fragment, List.of(), List.of(), List.of());
@@ -63,9 +81,11 @@ class SymbolMapperTest {
 		SymbolMapper.Mapped mapped = SymbolMapper.map(effects, "gtexture", "gtexture");
 
 		assertFalse(mapped.ok());
-		assertEquals(3, mapped.unsupported().size(), mapped.unsupported().toString());
+		assertEquals(4, mapped.unsupported().size(), mapped.unsupported().toString());
 		assertTrue(mapped.unsupported().stream().anyMatch(u -> u.contains("global uniform")), mapped.unsupported().toString());
 		assertTrue(mapped.unsupported().contains("vertex: no mapping for vanilla symbol Light0_Direction"));
+		// Iris 내부 블록 멤버만 있고 셰이더팩용 공개 이름이 없다.
+		assertTrue(mapped.unsupported().contains("vertex: no mapping for vanilla symbol GameTime"));
 		// 정점 입력은 버텍스 단계에서만 바꿀 수 있다.
 		assertTrue(mapped.unsupported().contains("fragment: no mapping for vanilla symbol Position"));
 	}

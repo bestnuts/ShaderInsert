@@ -30,8 +30,8 @@ import java.util.regex.Pattern;
  * <p>
  * 결과는 Iris 1단계 변환의 입력(셰이더팩 GLSL 원문)에 넣을 코드다. 바닐라 정점 입력은 Iris의 compat 이름으로 바꾼다.
  * core와 compat 두 변환 경로가 모두 이 이름을 Iris 입력으로 바꾸고 선언도 직접 넣으므로, 우리가 선언을 더하지 않는다.
- * 바닐라 UBO 멤버는 Iris가 gbuffers 프로그램에 항상 넣는 UBO 블록의 멤버로 바꾼다. 그래서 새 uniform 등록이 필요 없다.
- * {@code ProjMat}은 Iris의 {@code projectionMatrix}(reversed depth를 되돌린 값)가 아니라 바닐라와 같은 {@code iris_ProjMat}을 쓴다.
+ * 바닐라 UBO 멤버는 Iris가 자기 UBO 블록 멤버로 바꾸는 compat 이름({@code gl_ProjectionMatrix} 등)으로 바꾼다.
+ * 그래서 새 uniform 등록이 필요 없다. Iris는 셰이더팩 원문의 {@code iris_} 이름을 거부하므로 내부 이름은 직접 쓰지 않는다.
  * <p>
  * 효과가 선언한 이름(전역 함수, 상수, 구조체, {@code main()} 지역 변수)과 varying은 셰이더팩 심볼과 겹치지 않게 {@code si_} 접두사를 붙인다.
  * 표에 없는 바닐라 심볼을 쓰거나 새 uniform을 선언하는 효과는 {@link Mapped#unsupported()}에 이유를 남기고, 주입하지 않는다.
@@ -72,27 +72,34 @@ public final class SymbolMapper {
 		"Position", "gl_Vertex.xyz",
 		"UV0", "gl_MultiTexCoord0.xy");
 
-	/** Iris가 gbuffers 프로그램에 항상 넣는 UBO 블록의 멤버(VanillaTransformer, VanillaCoreTransformer) */
-	private static final Map<String, String> UNIFORMS = Map.ofEntries(
-		Map.entry("ProjMat", "iris_ProjMat"),
-		Map.entry("ModelViewMat", "iris_transforms.ModelViewMat"),
-		Map.entry("TextureMat", "iris_transforms.TextureMat"),
-		Map.entry("ColorModulator", "iris_transforms.ColorModulator"),
-		Map.entry("ModelOffset", "iris_transforms.ModelOffset"),
-		Map.entry("CameraBlockPos", "iris_globalInfo.CameraBlockPos"),
-		Map.entry("GlintAlpha", "iris_globalInfo.GlintAlpha"),
-		Map.entry("CameraOffset", "iris_globalInfo.CameraOffset"),
-		Map.entry("GameTime", "iris_globalInfo.GameTime"),
-		Map.entry("ScreenSize", "iris_globalInfo.ScreenSize"),
-		Map.entry("MenuBlurRadius", "iris_globalInfo.MenuBlurRadius"),
-		Map.entry("UseRgss", "iris_globalInfo.UseRgss"),
-		Map.entry("FogColor", "iris_fogP.FogColor"),
-		Map.entry("FogEnvironmentalStart", "iris_fogP.FogEnvironmentalStart"),
-		Map.entry("FogEnvironmentalEnd", "iris_fogP.FogEnvironmentalEnd"),
-		Map.entry("FogRenderDistanceStart", "iris_fogP.FogRenderDistanceStart"),
-		Map.entry("FogRenderDistanceEnd", "iris_fogP.FogRenderDistanceEnd"),
-		Map.entry("FogSkyEnd", "iris_fogP.FogSkyEnd"),
-		Map.entry("FogCloudsEnd", "iris_fogP.FogCloudsEnd"));
+	/**
+	 * 바닐라 UBO 멤버에 대응하는 셰이더팩 쪽 이름. Iris는 셰이더팩 원문의 {@code iris_} 이름 참조를 거부하므로
+	 * (TransformPatcher internalPrefixes) Iris가 직접 넣는 블록 멤버({@code iris_ProjMat} 등)는 쓸 수 없고,
+	 * Iris가 compat와 core 경로 모두에서 그 멤버로 바꾸는 이름을 쓴다. 의미가 같은 공개 이름이 없는 것(GameTime, ColorModulator, 안개)은 표에 없다.
+	 */
+	private static final Map<String, String> UNIFORMS = Map.of(
+		// Iris는 reversed depth를 되돌린 값을 준다. x, y, w 성분(원근 여부, 화면 비율)은 바닐라와 같고 깊이 성분만 다르다.
+		"ProjMat", "gl_ProjectionMatrix",
+		"ModelViewMat", "gl_ModelViewMatrix",
+		"TextureMat", "gl_TextureMatrix[0]");
+
+	/** 그림자 패스에서 {@code ProjMat} 대신 쓰는 카메라 투영. 셰이더팩에 선언이 없으면 주입기가 선언한다 */
+	public static final String SHADOW_PROJECTION = "gbufferProjection";
+
+	/**
+	 * 그림자 패스의 바뀐 이름. Iris 그림자 패스는 엔티티 정점에 그림자 시점 행렬({@code shadowModelView})을 CPU에서 미리 곱하고
+	 * GPU modelview는 단위 행렬로 둔다(ShadowRenderer.renderEntities). 그래서 {@code Position}을 {@code shadowModelViewInverse}로
+	 * 카메라 기준 월드 좌표로 되돌려 효과에 넘기고, 효과가 바꾼 위치는 {@code shadowModelView}로 다시 곱한다.
+	 * {@code ModelViewMat}은 메인 패스와 같은 카메라 시점({@code gbufferModelView})으로 바꾼다.
+	 */
+	private static final Map<String, String> SHADOW_NAMES = Map.of(
+		"ProjMat", SHADOW_PROJECTION,
+		"ModelViewMat", "gbufferModelView",
+		"Position", "(shadowModelViewInverse * gl_Vertex).xyz");
+
+	/** 주입 코드가 쓸 수 있는 셰이더팩 uniform. 셰이더팩에 선언이 없으면 주입기가 선언한다 */
+	public static final List<String> PACK_UNIFORMS = List.of(SHADOW_PROJECTION, "gbufferModelView", "shadowModelView",
+		"shadowModelViewInverse");
 
 	/** 블록 텍스처. 셰이더팩이 그 단계에서 쓰는 이름(gtexture, texture, tex)으로 바꾼다 */
 	private static final String ALBEDO_SAMPLER = "Sampler0";
@@ -104,6 +111,16 @@ public final class SymbolMapper {
 	 * @param fragmentSampler 셰이더팩 프래그먼트 단계의 블록 텍스처 이름
 	 */
 	public static Mapped map(ProgramEffects effects, String vertexSampler, String fragmentSampler) {
+		return map(effects, vertexSampler, fragmentSampler, false);
+	}
+
+	/**
+	 * @param shadow 그림자 패스 프로그램이면 true. {@code Position}과 {@code ModelViewMat}은 {@link #SHADOW_NAMES} 설명대로 바꾸고,
+	 *               {@code ProjMat}을 카메라 투영({@code gbufferProjection})으로 바꾼다.
+	 *               그림자 패스의 투영은 그림자 정사영이라, {@code ProjMat}으로 원근 여부를 보는 효과가 메인 패스와 다르게 동작하기 때문이다.
+	 *               {@code gbufferProjection}은 reversed depth가 아니므로 깊이 성분은 바닐라와 다르다
+	 */
+	public static Mapped map(ProgramEffects effects, String vertexSampler, String fragmentSampler, boolean shadow) {
 		List<String> unsupported = new ArrayList<>();
 		Set<String> declared = new LinkedHashSet<>();
 		Set<String> fields = new LinkedHashSet<>();
@@ -131,14 +148,15 @@ public final class SymbolMapper {
 			}
 		}
 
-		MappedStage vertex = stage(effects.vertex(), "vertex", true, vertexSampler, vertexNames, declared, unsupported);
+		MappedStage vertex = stage(effects.vertex(), "vertex", true, vertexSampler, vertexNames, declared, unsupported, shadow);
 		MappedStage fragment = stage(effects.fragment(), "fragment", false, fragmentSampler, fragmentNames, declared,
-			unsupported);
+			unsupported, shadow);
 		return new Mapped(vertex, fragment, List.copyOf(varyings), List.copyOf(unsupported));
 	}
 
 	private static MappedStage stage(StageEffects stage, String label, boolean vertex, String sampler,
-									 Map<String, String> renames, Set<String> declared, List<String> unsupported) {
+									 Map<String, String> renames, Set<String> declared, List<String> unsupported,
+									 boolean shadow) {
 		if (stage.isEmpty()) {
 			return MappedStage.EMPTY;
 		}
@@ -149,7 +167,7 @@ public final class SymbolMapper {
 				unsupported.add(label + ": " + external + " is both a vanilla symbol and declared by the effect");
 				continue;
 			}
-			String target = UNIFORMS.get(external);
+			String target = shadow && SHADOW_NAMES.containsKey(external) ? SHADOW_NAMES.get(external) : UNIFORMS.get(external);
 			if (target == null && vertex) {
 				target = VERTEX_INPUTS.get(external);
 			}
@@ -166,7 +184,14 @@ public final class SymbolMapper {
 		List<String> globals = stage.globals().stream().map(text -> rename(text, names)).toList();
 		List<String> prologue = stage.prologue().stream().map(text -> rename(text, names)).toList();
 		Map<String, String> inputs = new LinkedHashMap<>();
-		stage.inputReplacements().forEach((input, value) -> inputs.put(input, rename(value, names)));
+		stage.inputReplacements().forEach((input, value) -> {
+			String mapped = rename(value, names);
+			if (shadow && input.equals("Position")) {
+				// 셰이더팩은 그림자 시점 좌표를 기대하므로 되돌린 좌표를 다시 그림자 시점으로 보낸다.
+				mapped = "(shadowModelView * vec4(" + mapped + ", 1.0)).xyz";
+			}
+			inputs.put(input, mapped);
+		});
 		String uv = stage.uvReplacement() == null ? null : rename(stage.uvReplacement(), names);
 		return new MappedStage(globals, prologue, inputs, uv, stage.hooks(), usesSampler);
 	}
