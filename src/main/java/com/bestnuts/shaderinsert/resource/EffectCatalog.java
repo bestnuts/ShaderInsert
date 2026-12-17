@@ -4,6 +4,7 @@ import com.bestnuts.shaderinsert.ShaderInsertClient;
 import com.bestnuts.shaderinsert.effect.EffectExtractor;
 import com.bestnuts.shaderinsert.effect.ProgramEffects;
 import com.bestnuts.shaderinsert.effect.StageEffects;
+import com.bestnuts.shaderinsert.effect.SymbolMapper;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.pipeline.ShaderType;
 import net.minecraft.resources.Identifier;
@@ -165,8 +166,15 @@ public final class EffectCatalog {
 			return "failed (" + time + "): " + outcome.error();
 		}
 		ProgramEffects effects = outcome.effects();
+		String mapping = "";
+		if (!effects.isEmpty()) {
+			// 주입기가 아직 없어 셰이더팩의 블록 텍스처 이름 대신 기본 이름으로 매핑만 확인한다.
+			SymbolMapper.Mapped mapped = SymbolMapper.map(effects, "gtexture", "gtexture");
+			mapping = mapped.ok() ? " mapping=ok" : " mapping=unsupported" + mapped.unsupported();
+		}
 		return "hooks=" + effects.hooks() + " varyings=" + effects.varyings().size()
-			+ " unclassified=" + effects.unclassified().size() + " dropped=" + effects.dropped().size() + " (" + time + ")";
+			+ " unclassified=" + effects.unclassified().size() + " dropped=" + effects.dropped().size() + mapping
+			+ " (" + time + ")";
 	}
 
 	/** 추출 결과 상세. 주입될 코드와 미분류 차이를 모두 적는다. */
