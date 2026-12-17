@@ -93,8 +93,20 @@
 | `FS_DISCARD` | 조건부 discard | FS `main()` 맨 앞에 넣는다 |
 | `FS_EMISSIVE` | 바닐라 `EMISSIVE` 또는 lightmap 무시 효과 | lightmap 좌표 입력을 최대값으로 바꾼다(대부분 팩에서 발광으로 동작) |
 | `FS_UV` | 텍스처를 읽기 **전에** 좌표를 다시 계산 (팔다리 UV 재배치, 아틀라스 오프셋 등) | 셰이더팩의 `gtexture` 샘플 호출 좌표 인자를 `si_uv(…)`로 감싼다. 계산에 쓰는 varying은 `VS_VARYING`으로 함께 넘긴다 |
-| `VS_CLIP_OVERRIDE` | `gl_Position`을 clip 공간에서 직접 조작 (대체 경로) | 셰이더팩 `gl_Position` 대입 뒤에 덮어쓴다. TAA 지터와 그림자가 어긋날 수 있어 기본값은 꺼짐 |
+| `VS_CLIP` | 리소스팩이 `gl_Position`을 clip 공간에서 직접 정한다 (화면 가장자리 waypoint 마커, 스카이박스 등) | 효과 클립 좌표를 `si_clip`에 담고, 셰이더팩 `main()` 뒤에서 바닐라 기본 식(`si_clipDefault`)과 다를 때만 셰이더팩 깊이 규약으로 바꿔 `gl_Position`을 덮어쓴다. 그림자 패스에는 넣지 않는다. 아래 `VS_CLIP` 규칙 |
 
+- **`VS_CLIP` 규칙**:
+  - 분류: 리소스팩 `main()` 최상위에서 `gl_Position`을 쓰는 새 문장이 `gl_Position = 식;` 하나뿐이고, 바닐라도 `gl_Position = 식;` 하나일 때만
+    고른다. 일찍 돌아오는 문장이 `gl_Position`을 쓰면 고르지 않는다. 그 문장부터 거꾸로 따라가며 필요한 문장을 남기고, 부르는 전역 함수
+    안에서 읽는 이름까지 따라간다(함수 안에서 대입만 하는 출력은 앞 값이 필요 없다). 클립 계산이 쓰는 출력도 varying으로 넘긴다.
+  - 텍스처 좌표: 클립 계산이 `out = UV0;`로 받은 출력을 바꾸면(waypoint가 그림 칸으로 옮김) 셰이더팩의 `UV0` 입력도 그 출력으로 바꾼다.
+  - 깊이 규약: 효과 코드의 `ProjMat`은 `gl_ProjectionMatrix`에서 Iris의 `iris_undoRevZ`를 되돌린 바닐라 투영(`si_vanillaProjection`)으로 바꾼다.
+    그래서 효과 클립 좌표는 리소스팩이 기대하는 바닐라 규약(reversed depth, `hfReverseDepth` 같은 상수 깊이 포함)으로 나오고,
+    덮어쓸 때 Iris `DepthTransformer`가 셰이더팩 `main()` 뒤에 하는 변환의 역(0~1: `z = w - 2z`, -1~1: `z = -z`)으로 셰이더팩 규약으로 바꾼다.
+  - 덮어쓰기 조건: 같은 효과 입력으로 계산한 바닐라 기본 식과 성분 차이가 `1e-4 * max(|w|, 1)`보다 클 때만 덮어쓴다.
+    평소 정점은 셰이더팩 `gl_Position`(TAA 지터 포함)을 그대로 쓴다.
+  - 그림자와 대체 경로: 추출기는 클립 계산을 뺀 효과(`withoutClip`)도 함께 만든다. 그림자 패스와, 클립 효과를 매핑할 수 없는 경우에 쓴다.
+  - 덮어쓴 정점은 셰이더팩의 조명과 안개를 그대로 거친다. 디퍼드 셰이더팩에서는 화면 마커가 바닐라와 다르게 보일 수 있다.
 - 바닐라와 같은 코드(조명, 안개, 오버레이, OIT)는 제거한다. 분류가 확실하지 않은 diff는 **주입하지 않고 로그만 남긴다**.
   필요하면 매니페스트로 보완한다.
 - `VS_VARYING` 규칙: 리소스팩은 `layout(location = N)`을 명시한다(26.4 바닐라 형식). 셰이더팩 varying과 번호가 겹칠 수 있으므로
@@ -142,7 +154,9 @@ ModelEngine 아바타 렌더링. include를 펼치면 바닐라 199/409줄이 59
 - **필요한 코드만 남기기**: hook이 읽는 값에서 거꾸로 따라가며(backward slice) 그 값을 정의하는 문장만 남긴다.
   사용자 함수의 `out`/`inout` 자리에 넘긴 변수는 그 호출에서 바뀐다고 본다. 프래그먼트 효과 코드가 읽는 varying은
   location으로 버텍스 out과 짝짓고(이름이 달라도 된다), 버텍스 쪽에서도 그 varying을 쓰는 문장까지 따라간다.
-  바닐라 varying(예: `texCoord0`)도 효과 코드가 읽으면 함께 넘긴다.
+  바닐라 varying(예: `texCoord0`)도 효과 코드가 읽으면 함께 넘긴다. 효과 코드가 부르는 전역 함수 안에서 읽는 varying도
+  같은 방법으로 넘긴다(서버 팩 `end_sky`의 `isExitButton`이 읽는 `guiPosition`, `exitButton`). 버텍스 효과 코드가 그 varying을
+  쓰지 못하면(GUI에서만 돌아오는 분기 안에서만 쓰는 경우 등) 프래그먼트 효과를 넣지 않고 미분류로 남긴다.
 - 어느 hook에도 쓰이지 않는 새 문장은 미분류(`unclassified`)로, 쓰이지 않는 varying 쓰기와 GUI 분기는 버림(`dropped`)으로 기록한다.
 - **게임 연결** (`EffectCatalog`): 변형을 만드는 시점(`IrisRenderingPipeline` 생성자)에 Iris 매핑의 파이프라인마다
   `RenderPipeline.getShaders()`의 셰이더 id(`minecraft:core/entity`)를 파일 위치(`shaders/core/entity.vsh`)로 바꿔 스캔 결과에서 찾는다.
@@ -170,16 +184,19 @@ ModelEngine 아바타 렌더링. include를 펼치면 바닐라 199/409줄이 59
 | --- | --- | --- |
 | `Position` (VS만) | `gl_Vertex.xyz` | 두 경로 모두 `gl_Vertex`를 `iris_Position`으로 바꾸고 선언도 넣는다 |
 | `UV0` (VS만) | `gl_MultiTexCoord0.xy` | 두 경로 모두 `iris_UV0`로 바꾼다 |
-| `ProjMat` | `gl_ProjectionMatrix` (그림자 패스는 `gbufferProjection`) | Iris가 `iris_undoRevZ(iris_ProjMat)`로 바꾼다. 깊이 성분만 바닐라(reversed depth)와 다르고 x, y, w 성분은 같다 |
+| `Color` (VS만) | `gl_Color` | 두 경로 모두 `iris_Color * ColorModulator`로 바꾼다. 원래 정점 색만 꺼내는 공개 이름이 없어서 `ColorModulator`가 기본값(흰색)일 때만 바닐라와 같다 |
+| `ProjMat` | `gl_ProjectionMatrix` (그림자 패스는 `gbufferProjection`, `VS_CLIP` 버텍스는 `si_vanillaProjection(gl_ProjectionMatrix)`) | Iris가 `iris_undoRevZ(iris_ProjMat)`로 바꾼다. 깊이 성분만 바닐라(reversed depth)와 다르고 x, y, w 성분은 같다 |
 | `ModelViewMat` | `gl_ModelViewMatrix` | 두 경로 모두 `iris_transforms.ModelViewMat`으로 바꾼다 |
 | `TextureMat` | `gl_TextureMatrix[0]` | 두 경로 모두 `iris_transforms.TextureMat`으로 바꾼다 |
+| `ScreenSize` | `vec2(viewWidth, viewHeight)` | Iris 기본 uniform. 셰이더팩에 선언이 없으면 주입기가 선언한다 |
 | `Sampler0` | 셰이더팩 그 단계의 블록 텍스처 이름(`gtexture`, `texture`, `tex`) | 없으면 주입기가 `gtexture`로 선언한다 |
 
 - **Iris 내부 이름은 쓸 수 없다.** Iris `TransformPatcher`는 셰이더팩 원문에 `iris_`로 시작하는 이름, `irisMain`, `moj_import`가 있으면
   `unsupported internal shader reference`로 컴파일을 거부한다(STATUS 14차). 그래서 Iris가 자기 UBO 블록 멤버로 바꾸는 compat 이름만 쓴다.
   주입기는 주입 코드에 이 이름이 있으면 변형을 만들지 않는다.
-- `GameTime`, `ColorModulator`, 안개 값은 Iris 내부 블록에는 있지만 같은 의미의 공개 이름이 없다.
-- 아직 표에 없는 것: `GameTime`, `ColorModulator`, 안개, `Color`(Iris의 `gl_Color`는 `ColorModulator`가 곱해진 값이라 원래 정점 색이 아니다), `Normal`, `UV1`, `UV2`,
+- `GameTime`, `ColorModulator`, 안개 값은 Iris 내부 블록에는 있지만 같은 의미의 공개 이름이 없다. 이 값을 쓰는 효과가 서버 팩에 아직 없어서
+  uniform 등록은 실제로 필요한 효과가 생길 때 한다(2026-12-18 판단).
+- 아직 표에 없는 것: `GameTime`, `ColorModulator`, 안개, `Normal`, `UV1`, `UV2`,
   `Sampler1`, `Sampler2`, `Light0_Direction` 등. 이런 심볼을 쓰는 효과는 미지원(`unsupported`)으로 남기고 주입하지 않는다.
 - 효과가 선언한 이름(전역 함수, 상수, 구조체, 함수 매개변수, `main()` 지역 변수)과 varying은 `si_` 접두사를 붙인다. 멤버 접근(`.name`)은 바꾸지 않는다.
   구조체 필드 이름이 바꾸는 이름과 같으면 미지원으로 남긴다.
