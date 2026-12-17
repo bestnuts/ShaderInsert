@@ -154,7 +154,8 @@
 | 큰 함수 본문 생략 (`LargeFunctions`) | 인게임 확인(20차, Vulkan + BSL): 텍스트 화면 정상(사람이 확인). 효과 추출 2767ms에서 1270ms, `text_world` 조합 520ms에서 198ms. 35개 분류 결과(hook, 미분류, 버림 수)가 19차와 같음. 자동 검증(단위 테스트 3개), 서버 팩 8개 조합 오프라인 결과 동일 | OpenGL 확인 |
 | 심볼 매핑 (`SymbolMapper`) | 구현됨. 자동 검증(단위 테스트 3개), 실제 서버 팩 효과 오프라인 확인(entity, item, text 매핑됨, `position_tex_color`는 `Color` 미지원). `[effects]` 로그에 `mapping=` 결과를 남김(주입에는 아직 쓰지 않음). 인게임 로그 확인(13차): hook이 있는 27개 중 26개 `mapping=ok`, `end_sky`만 `Color` 미지원 | 주입 후 컴파일과 화면 확인 |
 | `Color` 매핑 (`gl_Color`) | 구현됨. 자동 검증(단위 테스트). 21차에서 `end_sky` 변형이 `guiPosition` 미선언으로 컴파일 실패(Iris 원본으로 대체). 전역 함수 안에서 읽는 varying을 넘기지 않던 추출기 문제라 고침(오프라인에서 `guiPosition`, `exitButton` 전달 확인) | 인게임 확인(`end_sky` 컴파일, 엔드 하늘 화면) |
-| `VS_CLIP` hook (waypoint 마커) | 인게임 확인(23차 Vulkan, 24차 OpenGL, BSL): waypoint 마커가 보이고 OpenGL 화면도 정상(사람이 확인). 컴파일 오류 없음, `sky_disc`와 `item` 변형 교체 확인(로그). 자동 검증(단위 테스트 4개) | 화면 밖 방향 가장자리 표시 세부, `end_sky` |
+| `VS_CLIP` hook (waypoint 마커) | 인게임 확인(23차 Vulkan, 24차 OpenGL, BSL): waypoint 마커가 보이고 OpenGL 화면도 정상(사람이 확인). 컴파일 오류 없음, `sky_disc`와 `item` 변형 교체 확인(로그). 자동 검증(단위 테스트 4개) | 화면 밖 방향 가장자리 표시 세부, `end_sky`. 서버가 셰이더팩 사용자용으로 보내는 대체 글자(text 셰이더가 원래 숨김)가 마커와 함께 보임(사람이 확인, text의 월드 경로 early return 분류가 필요) |
+| 정점 색 틴트 이동 (item 팔레트 색) | 구현됨. 자동 검증(단위 테스트 4개), 실제 서버 팩 `item` 오프라인 확인(팔레트 66개 분기가 버텍스 `Color` 교체로 옮겨지고 BSL 변형 소스 파싱 통과). 텍스처를 곱한 뒤의 애니메이션 효과는 옮기지 않음 | 인게임에서 표식 색 아이템이 팔레트 색으로 보이는지, 컴파일 오류 없는지 확인 대기 |
 | 변형 컴파일 실패 걸러내기 | OpenGL(26차)과 Vulkan(27차) 모두 일부러 실패시킨 `sky_disc` 변형만 버리고 셰이더팩이 유지됨(로그). 백엔드 `finishCompilation` 맨 앞에서 확인한다. PoC `breakCompile`로 재현한다 | 실패 뒤 화면(해 주변 원판이 셰이더팩 원본 모습) |
 | 새 uniform 등록(Vulkan 배치) | 미구현. `GameTime`, `ColorModulator`, 안개 값을 쓰는 효과가 서버 팩에 없어 보류 | 필요한 효과가 생길 때 |
 | 셰이더팩 로드 시 미리 생성 | 구현됨. Vulkan + BSL에서 생성과 준비 오류 없음을 로그로 확인(3차) | OpenGL, 로드 시간 증가 분리 측정 |

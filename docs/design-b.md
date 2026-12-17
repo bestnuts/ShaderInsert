@@ -114,6 +114,13 @@
   Vulkan에서 location 없는 `flat int`/`vec4` varying이 동작함을 인게임으로 확인했다(STATUS 7차). OpenGL 3.3에서도 확인했다(STATUS 8차).
 - 셰이더 단계별 sampler: 리소스팩 VS가 `Sampler0`을 읽으면(`textureSize`, `texelFetch`) 셰이더팩 VS에도 `gtexture`를 선언해야 한다.
   VS에 `uniform sampler2D gtexture;`를 선언하면 Iris가 Vulkan에서 VS 단계에도 배치함을 확인했다(STATUS 7차). OpenGL 3.3에서도 확인했다(STATUS 8차).
+- 정점 색 틴트 이동(`VS_INPUT` `Color`): 프래그먼트 `main()`이 부르는 매개변수 없는 함수가 텍스처를 곱하기(`c *= ...texColor...`) 전에
+  정점 `Color`를 그대로 복사한 varying만으로 새 틴트를 계산하고 그 틴트를 반환하면, 그 계산을 버텍스로 옮겨 정점 입력 `Color`를 바꾼다
+  (서버 팩 item의 팔레트 색 표식). 셰이더팩도 텍스처에 정점 색을 곱하므로 디퍼드 셰이더팩에서도 같은 결과가 된다.
+  정점 색이 면 안에서 같다는 전제로 정점마다 계산한다. 계산이 프래그먼트 입력(복사한 varying 제외), uniform, `gl_FragCoord`,
+  미분, 텍스처 읽기를 쓰거나 return, discard를 포함하면 옮기지 않는다. 텍스처를 곱한 뒤의 효과(애니메이션 등)는 옮기지 않는다.
+  옮긴 코드는 블록 하나로 넣고, 복사한 varying을 가리는 같은 이름의 지역 변수는 `shaderinsertTint_` 이름으로 바꾼다.
+  매퍼는 구조체 정의의 필드 이름을 바꾸지 않는다(필드 접근 `a.b`와 맞아야 하므로).
 - **색을 통째로 바꾸고 바로 return하는 FS 코드**는 디퍼드 셰이더팩에서 그대로 옮길 수 없다(다른 출력 버퍼를 쓰지 않게 된다).
   `FS_ALBEDO`로 색만 바꾸고 셰이더팩 본문은 계속 실행하는 방식으로만 다루며, 자동 분류하지 않고 매니페스트로만 허용한다.
 
@@ -228,7 +235,7 @@ ModelEngine 아바타 렌더링. include를 펼치면 바닐라 199/409줄이 59
 - **주입기** (`inject.EffectInjector`): 입력은 Iris가 넘기는 셰이더팩 원문(include와 define 처리 뒤, Iris 1단계 변환 전)이다.
   셰이더팩 `main()`을 `si_packMain()`으로 바꾸고, 끝에 효과 전역, `si_` varying, 새 `main()`을 붙인다.
   새 `main()`은 효과 코드(prologue)를 먼저 실행하고 대체 값을 넣은 뒤 `si_packMain()`을 부른다.
-  - `VS_INPUT`: 셰이더팩 코드의 `gl_Vertex`, `vaPosition`, `gl_MultiTexCoord0`, `vaUV0`를 전역 `si_in_*`로 바꾸고(입력 선언 줄은 그대로),
+  - `VS_INPUT`: 셰이더팩 코드의 `gl_Vertex`, `vaPosition`, `gl_MultiTexCoord0`, `vaUV0`, `gl_Color`, `vaColor`를 전역 `si_in_*`로 바꾸고(입력 선언 줄은 그대로),
     `ftransform()`은 `(gl_ModelViewProjectionMatrix * si_in_Vertex)`로 풀어 쓴다. Iris가 `ftransform()`을 `gl_Vertex`로 정의하기 때문이다.
     `si_in_*` 선언은 `#version`과 `#extension` 바로 뒤에 둔다.
   - `FS_UV`: 블록 텍스처 이름(`texture`, `gtexture`, `tex`)을 첫 인자로 받는 텍스처 읽기 호출의 좌표 인자를 `si_out_uv`로 바꾼다.
