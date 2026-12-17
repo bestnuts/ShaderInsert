@@ -35,6 +35,7 @@ public final class PocConfig {
 	private static final String KEY_TARGETS = "targets";
 	private static final String KEY_LOG_PIPELINES = "logPipelines";
 	private static final String KEY_PROBE = "probe";
+	private static final String KEY_INJECT = "inject";
 	private static final Pattern OIT_PREFIX = Pattern.compile("^oit_[a-z0-9]+_");
 
 	private static final Properties FILE = load();
@@ -47,6 +48,8 @@ public final class PocConfig {
 
 	public static final boolean LOG_PIPELINES = Boolean.parseBoolean(value(KEY_LOG_PIPELINES, "false"));
 	public static final boolean PROBE = Boolean.parseBoolean(value(KEY_PROBE, "false"));
+	/** true: 리소스팩에서 뽑은 효과를 주입한다. false: PoC 하드코딩 주입(물결, 틴트, probe) */
+	public static final boolean INJECT_EFFECTS = !"poc".equalsIgnoreCase(value(KEY_INJECT, "effects"));
 
 	private static final Map<RenderPipeline, Boolean> CACHE = new IdentityHashMap<>();
 
@@ -58,7 +61,8 @@ public final class PocConfig {
 	}
 
 	public static String describe() {
-		return "targets=" + TARGETS + ", logPipelines=" + LOG_PIPELINES + ", probe=" + PROBE;
+		return "targets=" + TARGETS + ", inject=" + (INJECT_EFFECTS ? "effects" : "poc") + ", logPipelines=" + LOG_PIPELINES
+			+ ", probe=" + PROBE;
 	}
 
 	public static boolean isTarget(RenderPipeline pipeline) {
@@ -110,6 +114,8 @@ public final class PocConfig {
 				# true: also inject the risk probe (flat int / vec4 varyings without location, texture read in the vertex shader).
 				# Targets turn solid blue when both work, solid red when the vertex texture read returns 0, and stay unchanged if compilation fails.
 				probe=false
+				# effects: inject the effects extracted from resource pack shaders. poc: hard-coded PoC injection (wave, tint, probe).
+				inject=effects
 				""");
 		}
 	}

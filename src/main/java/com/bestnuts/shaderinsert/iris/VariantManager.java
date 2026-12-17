@@ -1,7 +1,10 @@
 package com.bestnuts.shaderinsert.iris;
 
 import com.bestnuts.shaderinsert.ShaderInsertClient;
+import com.bestnuts.shaderinsert.effect.SymbolMapper;
+import com.bestnuts.shaderinsert.inject.EffectInjector;
 import com.bestnuts.shaderinsert.mixin.IrisPipelinesInvoker;
+import com.bestnuts.shaderinsert.mixin.ProgramSourceInvoker;
 import com.bestnuts.shaderinsert.poc.PocConfig;
 import com.bestnuts.shaderinsert.poc.PocDebug;
 import com.bestnuts.shaderinsert.poc.PocInjector;
@@ -141,10 +144,26 @@ public final class VariantManager {
 		}
 
 		String variantName = variantName(recipe.name(), pipeline);
+		ProgramSource effectSource = null;
+		if (PocConfig.INJECT_EFFECTS) {
+			if (recipe.kind().isSynthesized()) {
+				ShaderInsertClient.LOGGER.info("[{}] synthesized fallback program; effect injection not supported yet", id);
+				return null;
+			}
+			effectSource = injectEffects(id, pipeline, recipe);
+			if (effectSource == null) {
+				return null;
+			}
+		}
 		replaying = true;
 		try {
 			ExtendedShader shader;
-			if (recipe.kind().isSynthesized()) {
+			if (effectSource != null) {
+				if (PocConfig.LOG_PIPELINES) {
+					PocDebug.dump(variantName, effectSource);
+				}
+				shader = recipe.replayer().replay(variantName, effectSource).shader().get();
+			} else if (recipe.kind().isSynthesized()) {
 				synthesizing = recipe.kind();
 				try {
 					shader = recipe.replayer().replay(variantName, null).shader().get();
@@ -166,6 +185,59 @@ public final class VariantManager {
 			return null;
 		} finally {
 			replaying = false;
+		}
+	}
+
+	/**
+	 * 파이프라인의 리소스팩 효과를 셰이더팩 프로그램 소스에 넣는다. 효과가 없거나 넣을 수 없으면 null(변형을 만들지 않는다).
+	 * 그림자 프로그램에는 버텍스 효과만 넣는다(정점이 움직이면 그림자도 따라가야 한다).
+	 */
+	@Nullable
+	private static ProgramSource injectEffects(String id, RenderPipeline pipeline, ShaderRecipe recipe) {
+		EffectCatalog.Outcome outcome = EffectCatalog.resolve(pipeline);
+		if (outcome == null || outcome.effects() == null || outcome.effects().isEmpty()) {
+			ShaderInsertClient.LOGGER.info("[{}] no resource pack effect to inject; using Iris program", id);
+			return null;
+		}
+		ProgramSource source = recipe.source();
+		boolean shadow = recipe.kind().isShadow();
+		String vertex = source.getVertexSource().orElse(null);
+		String fragment = source.getFragmentSource().orElse(null);
+		if (vertex == null || (!shadow && fragment == null)) {
+			ShaderInsertClient.LOGGER.warn("[{}] shaderpack program has no vertex or fragment source; skipping", id);
+			return null;
+		}
+		EffectInjector.Samplers samplers = EffectInjector.Samplers.of(vertex, fragment);
+		SymbolMapper.Mapped mapped = SymbolMapper.map(outcome.effects(), samplers.vertex(), samplers.fragment(), shadow);
+		if (!mapped.ok()) {
+			ShaderInsertClient.LOGGER.warn("[{}] effect uses unsupported symbols {}; using Iris program", id,
+				mapped.unsupported());
+			return null;
+		}
+		try {
+			EffectInjector.Injected newVertex = EffectInjector.vertex(vertex, mapped.vertex(), mapped.varyings(),
+				samplers.declareVertex());
+			EffectInjector.Injected newFragment = shadow ? null : EffectInjector.fragment(fragment, mapped.fragment(),
+				mapped.varyings(), samplers.fragment(), samplers.declareFragment());
+			List<String> notes = new ArrayList<>(newVertex.notes());
+			if (newFragment != null) {
+				notes.addAll(newFragment.notes());
+			}
+			ShaderInsertClient.LOGGER.info("[{}] injecting {} ({}){}", id, shadow ? mapped.vertex().hooks()
+				: outcome.effects().hooks(), shadow ? "shadow: vertex only" : "vertex + fragment",
+				notes.isEmpty() ? "" : " " + notes);
+			return ProgramSourceInvoker.shaderinsert$new(
+				source.getName(),
+				newVertex.source(),
+				source.getGeometrySource().orElse(null),
+				source.getTessControlSource().orElse(null),
+				source.getTessEvalSource().orElse(null),
+				newFragment == null ? fragment : newFragment.source(),
+				source.getDirectives(),
+				source.getParent());
+		} catch (EffectInjector.InjectionException e) {
+			ShaderInsertClient.LOGGER.warn("[{}] could not inject effects: {}; using Iris program", id, e.getMessage());
+			return null;
 		}
 	}
 
