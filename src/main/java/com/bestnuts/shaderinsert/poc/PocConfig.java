@@ -23,8 +23,9 @@ import java.util.regex.Pattern;
  * 값은 다음 순서로 정한다: {@code config/shaderinsert-poc.properties} 파일, JVM 시스템 속성, 기본값.
  * 파일이 없으면 기본값으로 만든다(JVM 인자를 넣을 수 없는 런처용).
  * <ul>
- *   <li>{@code targets}: 대상 파이프라인. 파이프라인 ID 경로의 마지막 구간과 비교한다
- *       (예: {@code minecraft:pipeline/entity_cutout}). 26.4의 OIT 변형 접두사({@code oit_<stage>_})는 무시한다.</li>
+ *   <li>{@code targets}: 대상 파이프라인 필터. 파이프라인 ID 경로의 마지막 구간과 비교한다
+ *       (예: {@code minecraft:pipeline/entity_cutout}). 26.4의 OIT 변형 접두사({@code oit_<stage>_})는 무시한다.
+ *       {@code *}(기본값)이면 모든 파이프라인이다. {@code inject=effects}에서는 이 중 리소스팩 효과가 있는 것만 바꾼다.</li>
  *   <li>{@code logPipelines}: Iris가 덮어쓰는 파이프라인 ID와 키를 처음 한 번씩 로그로 남긴다.</li>
  *   <li>{@code probe}: 위험 확인용 시험 코드를 함께 주입한다({@link PocInjector}). location 없는 {@code flat int}/{@code vec4}
  *       varying과 정점 셰이더의 텍스처 읽기가 백엔드에서 동작하는지 화면 색으로 판정한다.</li>
@@ -36,12 +37,13 @@ public final class PocConfig {
 	private static final String KEY_LOG_PIPELINES = "logPipelines";
 	private static final String KEY_PROBE = "probe";
 	private static final String KEY_INJECT = "inject";
+	private static final String ALL = "*";
 	private static final Pattern OIT_PREFIX = Pattern.compile("^oit_[a-z0-9]+_");
 
 	private static final Properties FILE = load();
 
 	private static final List<String> TARGETS = Arrays.stream(
-			value(KEY_TARGETS, "entity_cutout").split(","))
+			value(KEY_TARGETS, ALL).split(","))
 		.map(String::trim)
 		.filter(s -> !s.isEmpty())
 		.toList();
@@ -70,7 +72,7 @@ public final class PocConfig {
 		if (cached == null) {
 			String path = pipeline.getLocation().getPath();
 			String last = OIT_PREFIX.matcher(path.substring(path.lastIndexOf('/') + 1)).replaceFirst("");
-			cached = TARGETS.contains(last);
+			cached = TARGETS.contains(ALL) || TARGETS.contains(last);
 			CACHE.put(pipeline, cached);
 		}
 		return cached;
@@ -106,8 +108,9 @@ public final class PocConfig {
 		try (Writer writer = Files.newBufferedWriter(path, StandardCharsets.UTF_8)) {
 			writer.write("""
 				# ShaderInsert PoC settings. Restart the game after editing.
-				# Pipelines to replace with variant programs (last segment of the pipeline id, comma separated).
-				# Leave empty to fall back to -Dshaderinsert.poc.targets or the default (entity_cutout).
+				# Pipeline filter (last segment of the pipeline id, comma separated, * for all).
+				# With inject=effects only the filtered pipelines that use resource pack shader effects are replaced.
+				# Leave empty to fall back to -Dshaderinsert.poc.targets or the default (*).
 				targets=
 				# true: log every pipeline Iris overrides together with its ShaderKey (once each).
 				logPipelines=false

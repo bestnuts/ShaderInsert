@@ -41,7 +41,7 @@ public final class PipelineSwapper {
 		if (PocConfig.LOG_PIPELINES) {
 			logOnce(source);
 		}
-		if (!PocConfig.isTarget(source)) {
+		if (!VariantManager.hasVariants(source)) {
 			return original.call(source, subpass);
 		}
 		if (!(Iris.getPipelineManager().getPipelineNullable() instanceof IrisRenderingPipeline iris)
@@ -89,8 +89,8 @@ public final class PipelineSwapper {
 	private static void logOnce(RenderPipeline source) {
 		if (Iris.getPipelineManager().getPipelineNullable() instanceof IrisRenderingPipeline iris
 			&& iris.shouldOverrideShaders() && LOGGED.add(source)) {
-			ShaderInsertClient.LOGGER.info("[pipelines] {} -> {} (target={})", source.getLocation(),
-				IrisPipelines.getPipeline(iris, source), PocConfig.isTarget(source));
+			ShaderInsertClient.LOGGER.info("[pipelines] {} -> {} (variants={})", source.getLocation(),
+				IrisPipelines.getPipeline(iris, source), VariantManager.hasVariants(source));
 		}
 	}
 }

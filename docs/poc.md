@@ -42,9 +42,12 @@ Iris의 `WorldRenderTargets`는 처음 attachment plan을 조회하는 순간 �
 파일이 없으면 첫 실행 때 기본값으로 만든다. JVM 인자를 넣을 수 없는 런처에서는 이 파일을 고친 뒤 게임을 다시 시작한다.
 
 ```properties
-targets=entity_cutout,item_cutout
+targets=*
 logPipelines=true
 ```
+
+`targets`는 파이프라인 필터다(쉼표 구분, `*`는 전체이고 기본값). `inject=effects`에서는 이 중 리소스팩 효과가 있는 것만 바꾼다.
+`inject=poc`에서는 필터에 든 파이프라인 전부에 하드코딩 주입을 하므로 `entity_cutout`처럼 좁혀서 쓴다.
 
 개발 실행(`runClient`)은 `build.gradle.kts`의 `loom.runs.client` JVM 인자로도 지정할 수 있다.
 

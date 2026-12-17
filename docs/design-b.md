@@ -214,7 +214,8 @@ ModelEngine 아바타 렌더링. include를 펼치면 바닐라 199/409줄이 59
   - `FS_DISCARD`: 새 `main()` 앞부분에서 실행되므로 셰이더팩 본문 전에 버린다.
   - 그림자 프로그램(`SHADOW_*`)에는 버텍스만 넣고, `ProjMat`은 `gbufferProjection`으로 바꾼다(3.3).
   - 셰이더팩이 효과가 바꾸는 입력을 읽지 않으면 그 대체는 건너뛰고 로그에 남긴다. `main()`이 하나가 아니거나 매핑할 수 없으면 변형을 만들지 않는다.
-  - 설정 `inject=effects`(기본)가 이 주입기를, `inject=poc`가 PoC 하드코딩 주입을 쓴다. 대상 파이프라인은 여전히 `targets`로 고른다.
+  - 설정 `inject=effects`(기본)가 이 주입기를, `inject=poc`가 PoC 하드코딩 주입을 쓴다. `inject=effects`에서는 리소스팩 효과가 있는 파이프라인 전부가 대상이고,
+    `targets`(기본 `*`)는 디버깅용 필터로만 쓴다. 드로우 때 교체는 변형이 실제로 만들어진 파이프라인 집합으로 거른다.
 
 ## 4. OpenGL / Vulkan 호환
 

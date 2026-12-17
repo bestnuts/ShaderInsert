@@ -47,6 +47,8 @@ public final class VariantManager {
 	private static final Map<IrisRenderingPipeline, Map<VariantKey, ExtendedShader>> VARIANTS = new IdentityHashMap<>();
 	/** 변형을 만들 때 쓴 리소스 스캔 결과. 리소스 리로드 뒤 달라졌으면 파이프라인을 다시 만든다. */
 	private static final Map<IrisRenderingPipeline, ShaderScanResult> BUILT_WITH = new IdentityHashMap<>();
+	/** 변형이 하나라도 있는 파이프라인. 드로우마다 불리는 {@link #hasVariants}가 맵 조회 없이 걸러내도록 따로 둔다 */
+	private static final Set<RenderPipeline> WITH_VARIANTS = Collections.newSetFromMap(new IdentityHashMap<>());
 
 	/** replay 중에는 기록 mixin이 다시 불려도 레시피(원본 소스)를 덮어쓰지 않는다. */
 	private static boolean replaying;
@@ -70,10 +72,13 @@ public final class VariantManager {
 
 	public static void buildVariants(IrisRenderingPipeline iris) {
 		BUILT_WITH.put(iris, ResourceScanner.latest());
-		logEffects(iris);
+		Set<RenderPipeline> withEffects = resolveEffects(iris);
 		Map<VariantKey, ExtendedShader> variants = new LinkedHashMap<>();
 		IrisPipelinesInvoker.shaderinsert$forEachMapping(iris, (pipeline, key) -> {
 			if (key == null || !PocConfig.isTarget(pipeline)) {
+				return;
+			}
+			if (PocConfig.INJECT_EFFECTS && !withEffects.contains(pipeline)) {
 				return;
 			}
 			VariantKey variantKey = new VariantKey(pipeline, key);
@@ -85,14 +90,17 @@ public final class VariantManager {
 			}
 		});
 		VARIANTS.put(iris, variants);
-		ShaderInsertClient.LOGGER.info("Built {} variant program(s) for shaderpack pipeline", variants.size());
+		refreshTargets();
+		ShaderInsertClient.LOGGER.info("Built {} variant program(s) for {} pipeline(s) of the shaderpack pipeline",
+			variants.size(), variants.keySet().stream().map(VariantKey::pipeline).distinct().count());
 	}
 
 	/**
-	 * 셰이더팩이 덮어쓰는 파이프라인 중 리소스팩이 셰이더를 바꾼 것마다 효과를 뽑아 로그로 남긴다.
-	 * 아직 주입에는 쓰지 않는다(분류 결과를 실제 define과 리소스 스택으로 확인하는 단계).
+	 * 셰이더팩이 덮어쓰는 파이프라인 중 리소스팩이 셰이더를 바꾼 것마다 효과를 뽑아 로그로 남기고,
+	 * 주입할 효과가 있는 파이프라인을 돌려준다. 추출 결과는 캐시되므로 변형을 만들 때 다시 뽑지 않는다.
 	 */
-	private static void logEffects(IrisRenderingPipeline iris) {
+	private static Set<RenderPipeline> resolveEffects(IrisRenderingPipeline iris) {
+		Set<RenderPipeline> withEffects = Collections.newSetFromMap(new IdentityHashMap<>());
 		Set<RenderPipeline> pipelines = Collections.newSetFromMap(new IdentityHashMap<>());
 		IrisPipelinesInvoker.shaderinsert$forEachMapping(iris, (pipeline, key) -> pipelines.add(pipeline));
 		long start = System.nanoTime();
@@ -120,6 +128,9 @@ public final class VariantManager {
 					outcome.fragment(), EffectCatalog.summary(outcome));
 				continue;
 			}
+			if (!outcome.effects().isEmpty()) {
+				withEffects.add(pipeline);
+			}
 			ShaderInsertClient.LOGGER.info("[effects] {} ({}, {}): {}", pipeline.getLocation(), outcome.vertex(),
 				outcome.fragment(), EffectCatalog.summary(outcome));
 			for (String line : EffectCatalog.details(outcome)) {
@@ -132,6 +143,7 @@ public final class VariantManager {
 		}
 		ShaderInsertClient.LOGGER.info("[effects] {} of {} shaderpack pipeline(s) use resource pack shaders, {} failed ({} ms)",
 			resolved, pipelines.size(), failed, (System.nanoTime() - start) / 1_000_000);
+		return withEffects;
 	}
 
 	@Nullable
@@ -296,6 +308,11 @@ public final class VariantManager {
 		return variants == null ? null : variants.get(new VariantKey(pipeline, key));
 	}
 
+	/** 드로우 때 교체를 시도할 파이프라인인지. 변형이 없는 파이프라인은 여기서 바로 원래 경로로 보낸다 */
+	public static boolean hasVariants(RenderPipeline pipeline) {
+		return WITH_VARIANTS.contains(pipeline);
+	}
+
 	public static void release(IrisRenderingPipeline iris) {
 		Map<VariantKey, ExtendedShader> variants = VARIANTS.remove(iris);
 		if (variants != null) {
@@ -303,6 +320,12 @@ public final class VariantManager {
 		}
 		RECIPES.remove(iris);
 		BUILT_WITH.remove(iris);
+		refreshTargets();
+	}
+
+	private static void refreshTargets() {
+		WITH_VARIANTS.clear();
+		VARIANTS.values().forEach(variants -> variants.keySet().forEach(key -> WITH_VARIANTS.add(key.pipeline())));
 	}
 
 	/**
