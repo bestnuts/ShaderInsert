@@ -26,12 +26,15 @@ import java.util.regex.Pattern;
  *   <li>{@code targets}: 대상 파이프라인. 파이프라인 ID 경로의 마지막 구간과 비교한다
  *       (예: {@code minecraft:pipeline/entity_cutout}). 26.4의 OIT 변형 접두사({@code oit_<stage>_})는 무시한다.</li>
  *   <li>{@code logPipelines}: Iris가 덮어쓰는 파이프라인 ID와 키를 처음 한 번씩 로그로 남긴다.</li>
+ *   <li>{@code probe}: 위험 확인용 시험 코드를 함께 주입한다({@link PocInjector}). location 없는 {@code flat int}/{@code vec4}
+ *       varying과 정점 셰이더의 텍스처 읽기가 백엔드에서 동작하는지 화면 색으로 판정한다.</li>
  * </ul>
  */
 public final class PocConfig {
 	private static final String FILE_NAME = "shaderinsert-poc.properties";
 	private static final String KEY_TARGETS = "targets";
 	private static final String KEY_LOG_PIPELINES = "logPipelines";
+	private static final String KEY_PROBE = "probe";
 	private static final Pattern OIT_PREFIX = Pattern.compile("^oit_[a-z0-9]+_");
 
 	private static final Properties FILE = load();
@@ -43,6 +46,7 @@ public final class PocConfig {
 		.toList();
 
 	public static final boolean LOG_PIPELINES = Boolean.parseBoolean(value(KEY_LOG_PIPELINES, "false"));
+	public static final boolean PROBE = Boolean.parseBoolean(value(KEY_PROBE, "false"));
 
 	private static final Map<RenderPipeline, Boolean> CACHE = new IdentityHashMap<>();
 
@@ -54,7 +58,7 @@ public final class PocConfig {
 	}
 
 	public static String describe() {
-		return "targets=" + TARGETS + ", logPipelines=" + LOG_PIPELINES;
+		return "targets=" + TARGETS + ", logPipelines=" + LOG_PIPELINES + ", probe=" + PROBE;
 	}
 
 	public static boolean isTarget(RenderPipeline pipeline) {
@@ -103,6 +107,9 @@ public final class PocConfig {
 				targets=
 				# true: log every pipeline Iris overrides together with its ShaderKey (once each).
 				logPipelines=false
+				# true: also inject the risk probe (flat int / vec4 varyings without location, texture read in the vertex shader).
+				# Targets turn solid blue when both work, solid red when the vertex texture read returns 0, and stay unchanged if compilation fails.
+				probe=false
 				""");
 		}
 	}
