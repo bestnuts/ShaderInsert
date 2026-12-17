@@ -144,17 +144,42 @@ public final class EffectExtractor {
 
 			Kept fragment = fragment();
 			// 프래그먼트 효과 코드가 읽는 varying을 버텍스 쪽 이름으로 찾는다. 26.4 셰이더는 location으로 짝짓는다.
+			// 효과가 부르는 전역 함수 안에서 읽는 varying도 넘겨야 한다.
 			Map<String, String> fragmentToVertex = new LinkedHashMap<>();
-			for (String name : intersect(fragment.reads(), packFragment.inputs.keySet())) {
+			Set<String> missing = new LinkedHashSet<>();
+			for (String name : intersect(withGlobals(packFragment, fragment.reads()).used(), packFragment.inputs.keySet())) {
 				Io in = packFragment.inputs.get(name);
 				Io out = packVertex.findOutput(in);
 				if (out == null) {
-					unclassified.add("fragment: no vertex output for varying " + name);
+					missing.add(name);
 				} else {
 					fragmentToVertex.put(name, out.name);
 				}
 			}
+			int unclassifiedBefore = unclassified.size();
+			int droppedBefore = dropped.size();
 			Kept vertex = vertex(new LinkedHashSet<>(fragmentToVertex.values()));
+			Set<String> produced = vertex.writes();
+			fragmentToVertex.forEach((fragmentName, vertexName) -> {
+				if (!produced.contains(vertexName)) {
+					missing.add(fragmentName);
+				}
+			});
+			if (!missing.isEmpty() && !fragment.statements.isEmpty()) {
+				// 버텍스 효과 코드가 만들지 않는 varying을 읽는 프래그먼트 효과는 컴파일되지 않으므로 넣지 않는다.
+				for (Stmt statement : fragment.statements) {
+					unclassified.add("fragment: needs varying " + String.join(", ", missing)
+						+ " that the kept vertex code does not write: " + statement.text);
+				}
+				fragment = new Kept(List.of(), Map.of(), null, EnumSet.noneOf(Hook.class));
+				fragmentToVertex.clear();
+				// 버텍스 분석을 다시 하므로 첫 분석이 남긴 기록은 지운다.
+				List<String> notes = new ArrayList<>(unclassified.subList(unclassifiedBefore, unclassified.size()));
+				unclassified.subList(unclassifiedBefore, unclassified.size()).clear();
+				dropped.subList(droppedBefore, dropped.size()).clear();
+				vertex = vertex(Set.of());
+				notes.stream().filter(note -> note.startsWith("fragment: needs varying")).forEach(unclassified::add);
+			}
 
 			List<Varying> varyings = new ArrayList<>();
 			Set<String> written = intersect(vertex.writes(), packVertex.outputs.keySet());
@@ -359,12 +384,29 @@ public final class EffectExtractor {
 			if (kept.statements.isEmpty() && kept.inputReplacements.isEmpty()) {
 				return StageEffects.EMPTY;
 			}
-			Set<String> used = new HashSet<>();
+			Set<String> reads = new HashSet<>();
 			for (Stmt statement : kept.statements) {
-				used.addAll(statement.reads);
+				reads.addAll(statement.reads);
 			}
-			used.addAll(kept.inputReplacements.keySet());
-			// 효과 코드가 부르는 전역 함수, 상수, 구조체를 고정점까지 모은다.
+			reads.addAll(kept.inputReplacements.keySet());
+			Closure closure = withGlobals(pack, reads);
+			Set<String> used = closure.used();
+			Set<Global> globals = closure.globals();
+			Set<String> externals = new LinkedHashSet<>();
+			for (String name : used) {
+				if (pack.uniforms.contains(name) || vertex && pack.inputs.containsKey(name)) {
+					externals.add(name);
+				}
+			}
+			return new StageEffects(
+				pack.globals.values().stream().filter(globals::contains).map(g -> g.text).toList(),
+				kept.statements.stream().map(s -> s.text).toList(),
+				Map.copyOf(kept.inputReplacements), kept.uvReplacement, Set.copyOf(externals), Set.copyOf(hooks));
+		}
+
+		/** 효과 코드가 읽는 이름에, 그 코드가 부르는 전역 함수, 상수, 구조체와 그것들이 읽는 이름을 고정점까지 더한다. */
+		private static Closure withGlobals(Unit pack, Set<String> reads) {
+			Set<String> used = new HashSet<>(reads);
 			Set<Global> globals = new HashSet<>();
 			boolean changed = true;
 			while (changed) {
@@ -377,16 +419,10 @@ public final class EffectExtractor {
 					}
 				}
 			}
-			Set<String> externals = new LinkedHashSet<>();
-			for (String name : used) {
-				if (pack.uniforms.contains(name) || vertex && pack.inputs.containsKey(name)) {
-					externals.add(name);
-				}
-			}
-			return new StageEffects(
-				pack.globals.values().stream().filter(globals::contains).map(g -> g.text).toList(),
-				kept.statements.stream().map(s -> s.text).toList(),
-				Map.copyOf(kept.inputReplacements), kept.uvReplacement, Set.copyOf(externals), Set.copyOf(hooks));
+			return new Closure(used, globals);
+		}
+
+		private record Closure(Set<String> used, Set<Global> globals) {
 		}
 
 		/** 바닐라 문장에서 {@code name}이 모두 {@code texture(Sampler0, name)}의 좌표 인자로만 쓰였는지 본다. */

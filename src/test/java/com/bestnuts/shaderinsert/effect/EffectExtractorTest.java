@@ -255,4 +255,102 @@ class EffectExtractorTest {
 		assertTrue(error.getMessage().startsWith("pack vertex"), error.getMessage());
 		assertFalse(error.getMessage().isEmpty());
 	}
+
+	private static final String GUI_VANILLA_VERTEX = """
+		#version 330
+		layout(std140) uniform Projection { mat4 ProjMat; };
+		layout(location = 0) in vec3 Position;
+		layout(location = 1) in vec2 UV0;
+		layout(location = 0) out vec2 texCoord0;
+		void main() {
+		    gl_Position = ProjMat * vec4(Position, 1.0);
+		    texCoord0 = UV0;
+		}
+		""";
+
+	private static final String GUI_VANILLA_FRAGMENT = """
+		#version 330
+		uniform sampler2D Sampler0;
+		layout(location = 0) in vec2 texCoord0;
+		layout(location = 0) out vec4 fragColor;
+		void main() {
+		    vec4 color = texture(Sampler0, texCoord0);
+		    if (color.a == 0.0) {
+		        discard;
+		    }
+		    fragColor = color;
+		}
+		""";
+
+	/** 서버 팩 end_sky처럼 전역 함수가 버텍스에서 넘긴 varying(guiPosition)을 읽어 버린다. */
+	private static final String GUI_PACK_FRAGMENT = """
+		#version 330
+		uniform sampler2D Sampler0;
+		layout(location = 0) in vec2 texCoord0;
+		layout(location = 1) in vec2 guiPosition;
+		layout(location = 0) out vec4 fragColor;
+		bool isExitButton(vec4 texel) {
+		    return texel.a > 0.9 && guiPosition.x > 0.5;
+		}
+		void main() {
+		    vec4 texel = texture(Sampler0, texCoord0);
+		    if (texel.a == 0.0 || isExitButton(texel)) {
+		        discard;
+		    }
+		    fragColor = texel;
+		}
+		""";
+
+	@Test
+	void varyingsReadInsideCalledGlobalFunctionsAreKept() throws Exception {
+		String packVertex = """
+			#version 330
+			layout(std140) uniform Projection { mat4 ProjMat; };
+			layout(location = 0) in vec3 Position;
+			layout(location = 1) in vec2 UV0;
+			layout(location = 0) out vec2 texCoord0;
+			layout(location = 1) out vec2 guiPosition;
+			void main() {
+			    gl_Position = ProjMat * vec4(Position, 1.0);
+			    texCoord0 = UV0;
+			    guiPosition = Position.xy;
+			}
+			""";
+
+		ProgramEffects effects = EffectExtractor.extract(GUI_VANILLA_VERTEX, packVertex, GUI_VANILLA_FRAGMENT, GUI_PACK_FRAGMENT);
+
+		assertTrue(effects.fragment().hooks().contains(Hook.FS_DISCARD), effects.toString());
+		assertTrue(effects.varyings().stream().anyMatch(v -> v.vertexName().equals("guiPosition")), effects.varyings().toString());
+		assertTrue(effects.vertex().prologue().contains("guiPosition = Position.xy;"), effects.vertex().prologue().toString());
+	}
+
+	@Test
+	void fragmentEffectNeedingAVaryingTheVertexEffectCannotWriteIsLeftOut() throws Exception {
+		// guiPosition은 GUI에서만 돌아오는 분기 안에서 써서 효과 코드로 가져갈 수 없다.
+		String packVertex = """
+			#version 330
+			layout(std140) uniform Projection { mat4 ProjMat; };
+			layout(location = 0) in vec3 Position;
+			layout(location = 1) in vec2 UV0;
+			layout(location = 0) out vec2 texCoord0;
+			layout(location = 1) out vec2 guiPosition;
+			void main() {
+			    gl_Position = ProjMat * vec4(Position, 1.0);
+			    texCoord0 = UV0;
+			    if (ProjMat[3][3] == 1.0) {
+			        guiPosition = Position.xy;
+			        return;
+			    }
+			}
+			""";
+
+		ProgramEffects effects = EffectExtractor.extract(GUI_VANILLA_VERTEX, packVertex, GUI_VANILLA_FRAGMENT, GUI_PACK_FRAGMENT);
+
+		assertTrue(effects.fragment().isEmpty(), effects.fragment().toString());
+		assertTrue(effects.varyings().isEmpty(), effects.varyings().toString());
+		assertTrue(effects.unclassified().stream().anyMatch(n -> n.startsWith("fragment: needs varying guiPosition")),
+			effects.unclassified().toString());
+		assertEquals(1, effects.unclassified().stream().filter(n -> n.startsWith("vertex: early return")).count(),
+			effects.unclassified().toString());
+	}
 }
