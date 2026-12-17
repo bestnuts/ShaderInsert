@@ -75,8 +75,11 @@
      `<...>`와 `"..."` 모두 이름을 Identifier로 읽는다(상대 경로 없음, 네임스페이스 생략 시 minecraft,
      `ns:a/b.glsl` → `ns:shaders/include/a/b.glsl`). 같은 규칙으로 리소스팩 쪽은 적용 소스, 바닐라 쪽은 바닐라 소스로 펼친다.
      조건부 컴파일은 아직 평가하지 않으므로 모든 include를 펼치고, 없는 파일은 `#error`로 바꿔 활성 분기에서만 실패하게 한다.
-  2. **define 전처리**: 파이프라인 define과 바닐라 컴파일러가 넣는 매크로(`RENDERPEARL_*`)로 조건부 컴파일을 평가한다.
-     Iris가 번들한 jcpp(1.4.14)를 쓸 수 있다.
+  2. **define 전처리** (`ShaderPreprocessor`, 구현됨): 26.4 `GlslCompiler`와 같은 매크로로 조건부 컴파일을 평가한다.
+     파이프라인 `ShaderDefines`의 값은 `#define NAME VALUE`, 플래그는 `#define NAME`, 장치 정보에 따라
+     `RENDERPEARL_DEPTH_IS_ZERO_TO_ONE`, `RENDERPEARL_EXPLICIT_DEPTH_INVARIANCE`, `RENDERPEARL_INSTANCE_INDEX_INCLUDES_BASE_INSTANCE`를
+     넣는다(`PipelineMacros`). 전처리기는 Iris가 번들한 jcpp 1.4.14를 같은 버전으로 `compileOnly` 참조해서 쓴다.
+     jcpp는 `#version`, `#extension`을 모르므로 Iris처럼 전처리 전에 다른 줄로 숨겼다가 되돌린다.
   3. **파싱**: Iris가 번들한 glsl-transformer(3.0.0-pre3)로 AST를 만든다.
 - 효과 IR의 hook 종류:
 

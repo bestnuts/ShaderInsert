@@ -11,7 +11,7 @@
 
 ## 자동 검증 기준선
 
-- 2026-12-17: `gradlew build` 통과. 단위 테스트 `IncludeExpanderTest` 5개 통과(JUnit 5, 게임 클래스 없이 실행).
+- 2026-12-17: `gradlew build` 통과. 단위 테스트 `IncludeExpanderTest` 5개, `ShaderPreprocessorTest` 3개 통과(JUnit 5, 게임 클래스 없이 실행).
 - 2026-12-17 인게임 1차 실행(HyperFarm 런처, Vulkan, BSL v10.1.9): mixin 적용, 크래시 없음.
   첫 드로우 시점에 변형을 만들다가 Iris가 `world attachments were sealed before shader discovery finished`로
   등록을 거부해서, 변형은 만들어지지 않고 Iris 원본으로 대체됐습니다. 대체 경로 자체는 설계대로 동작했습니다.
@@ -46,6 +46,10 @@
 - 2026-12-17 인게임 8차 실행(OpenGL 3.3, NVIDIA 621.47, BSL v10.1.9, `probe=true`, ImmediatelyFast 함께 로드):
   변형 11개 생성, 교체 모두 hit, 오류 없음. 대상 엔티티가 단색 파랑으로 보임을 사람이 확인했습니다.
   OpenGL에서도 변형 교체가 화면에 반영되고, 두 위험 항목이 동작합니다.
+- 2026-12-17 오프라인 확인: 서버 팩 `entity`, `item`, `text`의 vsh/fsh를 include 펼치기 후 `ShaderPreprocessor`로
+  cutout(`ALPHA_CUTOUT=0.1`, `PER_FACE_LIGHTING`)과 translucent 조합으로 전처리했습니다. 팩과 바닐라 모두 오류 없이 끝났고,
+  `#version`과 `#extension`이 보존되며 비활성 분기가 사라졌습니다(`entity.fsh` 바닐라 72줄, 팩 599줄, 빈 줄 제외).
+  실제 파이프라인의 define 값은 게임 안에서 읽으므로, 이 조합은 근사입니다.
 - Mixin 대상 시그니처는 Iris 1.12.4+mc26.4 jar와 26.4 client jar 바이트코드(`javap`)로 대조했습니다.
 
 ## 주요 현황
@@ -61,7 +65,8 @@
 | 리소스팩 스캔(바닐라 비교, 매니페스트) | 구현됨. `ShaderManager.loadConfigs` RETURN에서 같은 ResourceManager로 `shaders/` 스택을 읽어 바닐라와 다른 파일(MODIFIED, ADDED)과 `inject.json`을 모음. 인게임 로그 확인(6차): 서버 리소스팩의 `entity.vsh/fsh`, `item.vsh/fsh` 등 core 16개 MODIFIED, include 다수 ADDED, 바닐라 판정 정상 | 매니페스트 스키마 미정 |
 | include 펼치기 (`IncludeExpander`) | 구현됨. 자동 검증(단위 테스트 5개), 실제 서버 팩 6개 파일 오프라인 확인 | 인게임 스캔 로그에서 누락 경고 없음 확인 |
 | 위험 확인: location 없는 varying, VS 텍스처 읽기 | 인게임 확인(7차 Vulkan, 8차 OpenGL 3.3, BSL): 대상 엔티티가 단색 파랑. `flat int` varying이 FS까지 전달되고 VS의 `textureSize(gtexture)`가 0보다 큼 | `vec4` varying은 컴파일과 링크만 확인(값 정확도는 미확인) |
-| define 전처리와 AST 효과 추출 | 미구현. 실제 팩 분석으로 `FS_UV` hook, varying location 제거 규칙 추가(design-b 3.2) | - |
+| define 전처리 (`ShaderPreprocessor`, `PipelineMacros`) | 구현됨. 자동 검증(단위 테스트 3개), 실제 서버 팩 6개 파일을 대표 define 조합 2개로 오프라인 전처리해 오류 없음 확인 | 실제 파이프라인 define으로 인게임 확인(효과 추출과 함께 연결) |
+| AST 효과 추출 | 미구현. 실제 팩 분석으로 `FS_UV` hook, varying location 제거 규칙 추가(design-b 3.2) | - |
 | 새 uniform 등록(Vulkan 배치) | 미구현 | - |
 | 셰이더팩 로드 시 미리 생성 | 구현됨. Vulkan + BSL에서 생성과 준비 오류 없음을 로그로 확인(3차) | OpenGL, 로드 시간 증가 분리 측정 |
 | 합성 폴백 변형 | 구현됨. replay 중에만 ShaderSynthesizer 반환값에 주입 | 해당 프로그램이 없는 셰이더팩으로 확인 |
