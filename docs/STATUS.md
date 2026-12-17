@@ -11,7 +11,7 @@
 
 ## 자동 검증 기준선
 
-- 2026-12-18: `gradlew build` 통과. 단위 테스트 `IncludeExpanderTest` 5개, `ShaderPreprocessorTest` 3개, `EffectExtractorTest` 5개 통과(JUnit 5, 게임 클래스 없이 실행).
+- 2026-12-18: `gradlew build` 통과. 단위 테스트 `IncludeExpanderTest` 5개, `ShaderPreprocessorTest` 3개, `EffectExtractorTest` 7개 통과(JUnit 5, 게임 클래스 없이 실행).
 - 2026-12-17 인게임 1차 실행(HyperFarm 런처, Vulkan, BSL v10.1.9): mixin 적용, 크래시 없음.
   첫 드로우 시점에 변형을 만들다가 Iris가 `world attachments were sealed before shader discovery finished`로
   등록을 거부해서, 변형은 만들어지지 않고 Iris 원본으로 대체됐습니다. 대체 경로 자체는 설계대로 동작했습니다.
@@ -56,6 +56,28 @@
   `item`은 리그 디코드와 숨김 discard만 분류되고, 화면 좌표를 다시 쓰는 부분(`gl_Position = clipPosition` 등)은 미분류로 남았습니다.
   `text`는 `VS_INPUT`만 분류되고 나머지 35개는 미분류입니다. 시간은 JVM 첫 실행 약 270ms, 이후 `entity`, `item` 16~57ms,
   17,000줄인 `text` 410~580ms입니다(디스크 캐시 전, 한 스레드).
+- 2026-12-18 인게임 9차 실행(Vulkan, BSL v10.1.9, 효과 추출 로그 연결): Iris는 셰이더팩 파이프라인을 게임 시작 직후 한 번만 만들고,
+  서버 리소스팩이 적용된 뒤의 리소스 리로드에서는 다시 만들지 않았습니다. 그래서 추출은 서버 팩이 없는 스캔으로 실행되어
+  `0 of 59`였고(실패 없음), 서버 팩 적용 뒤 스캔은 core 17개 MODIFIED를 잡았습니다. 변형도 같은 시점에만 만들 수 있으므로,
+  리소스팩 셰이더가 바뀌면 `ShaderManager.apply` 끝에서 Iris 파이프라인을 버려 다시 만들게 했습니다(`PipelineManager.destroyPipeline`).
+- 2026-12-18 인게임 10차 실행(Vulkan, BSL v10.1.9, 서버 리소스팩 적용): 서버 팩 스캔(core 17개 MODIFIED) 직후
+  셰이더팩 파이프라인 재생성 로그가 한 번 나오고, 재생성된 파이프라인에서 추출이 실행됐습니다. Iris 매핑 59개 중 35개가 리소스팩 셰이더를 쓰고
+  실패는 0개입니다(jcpp와 glsl-transformer가 게임 안에서 동작). entity 계열 18개는 모두 `VS_INPUT, VS_VARYING, FS_UV, FS_DISCARD`로
+  오프라인 결과와 같게 분류됐습니다. 추출 시간은 합계 2818ms(렌더 스레드)이고 대부분 `text` 계열(조합당 430~570ms)과
+  `end_sky`(321ms)입니다. `end_sky`가 쓰는 `position_tex_color`는 GUI용 코드가 `vellumGuiOrtho(ProjMat)` 함수로 정사영을 검사해서
+  GUI 분기로 인식되지 않았고, GUI용 discard가 `FS_DISCARD`로 분류됐습니다(주입 전 수정 필요). 서버를 나갈 때의 재생성은 확인 대기입니다.
+- 2026-12-18 오프라인 확인: 정사영 검사만 반환하는 함수 호출과 삼항 연산자도 GUI 분기로 처리하도록 고친 뒤 `position_tex_color`를 다시 추출했습니다.
+  GUI 분기 1개가 버려지고 `vellumGuiOrtho(ProjMat) ? A : B` 4곳이 `B`로 바뀌었습니다. 남은 discard 3개 중 2개는 월드에서 항상 0인 varying
+  (`wheelItem`, `hitMark`)을 읽어 실제로는 동작하지 않고, `isExitButton(texel)`은 정사영 조건이 없어 바닐라에서도 엔드 하늘에 적용되는 코드입니다.
+  `entity`, `item`, `text` 결과는 바뀌지 않았습니다. 게임 안에서의 확인은 대기입니다.
+- 2026-12-18 오프라인 확인: 상수 varying 접기와 가드 함수 계산을 넣은 뒤 `position_tex_color`에서 `wheelItem`, `hitMark`, `hitCell`이 상수(0)로 접혀
+  `wheelItem` discard와 `vellumHitQuad` discard가 사라졌습니다. 남은 효과는 바닐라 varying 2개(`texCoord0`, `vertexColor`)와
+  `isExitButton` discard 하나이고, 미분류는 20개에서 16개로 줄었습니다. `entity`에서는 `portraitColor`가 상수로 접혔지만 조건이 성분 비교(`.x`)라
+  초상 분기는 그대로 미분류입니다. `entity`, `item`, `text`의 hook은 바뀌지 않았습니다.
+- 2026-12-18 인게임 11차 실행(Vulkan, BSL v10.1.9, 서버 입장 후 퇴장): 입장 때 서버 팩 스캔 뒤 재생성이 한 번 일어나고
+  `end_sky`가 `varyings=2`, entity 계열이 4개 hook으로 오프라인 결과와 같게 분류됐습니다(35개, 실패 0, 추출 합계 3698ms).
+  퇴장 때는 스캔이 시작 상태(1개 MODIFIED)로 돌아가면서 재생성 로그와 Iris의 `Destroying pipeline minecraft:overworld`가 나왔고,
+  크래시나 변형 실패 로그는 없었습니다. 새 파이프라인은 다음 월드 입장 때 Iris가 만듭니다.
 - Mixin 대상 시그니처는 Iris 1.12.4+mc26.4 jar와 26.4 client jar 바이트코드(`javap`)로 대조했습니다.
 
 ## 주요 현황
@@ -67,12 +89,13 @@
 | PoC 주입(VS 물결, FS 틴트) | 인게임 확인(5차 Vulkan, 8차 OpenGL은 probe 색으로 FS 주입 확인) | 물결 세부 확인 |
 | 변형 실패 시 Iris 원본 대체 | 인게임 확인(1차, Vulkan): 생성 실패 시 크래시 없이 Iris 원본으로 그림 | prepare 단계 실패 시 동작 |
 | 셰이더팩 리로드 시 변형 정리 | 구현됨(`destroy` HEAD) | 리로드 반복 시 누수와 크래시 여부 |
+| 리소스팩 셰이더 변경 시 파이프라인 재생성 | 인게임 로그 확인(10차, 11차): 서버 입장 때와 퇴장 때 각각 한 번 재생성되고 새 스캔으로 추출됨, 크래시 없음 | 재생성 중 화면 끊김 체감, 퇴장 뒤 싱글 월드 입장 시 서버 팩 효과가 남지 않는지 |
 | 그림자 변형 | 구현됨. SHADOW 키에 정점 변형만 주입 | 그림자가 물결을 따라가는지 화면 확인 |
 | 리소스팩 스캔(바닐라 비교, 매니페스트) | 구현됨. `ShaderManager.loadConfigs` RETURN에서 같은 ResourceManager로 `shaders/` 스택을 읽어 바닐라와 다른 파일(MODIFIED, ADDED)과 `inject.json`을 모음. 인게임 로그 확인(6차): 서버 리소스팩의 `entity.vsh/fsh`, `item.vsh/fsh` 등 core 16개 MODIFIED, include 다수 ADDED, 바닐라 판정 정상 | 매니페스트 스키마 미정 |
 | include 펼치기 (`IncludeExpander`) | 구현됨. 자동 검증(단위 테스트 5개), 실제 서버 팩 6개 파일 오프라인 확인 | 인게임 스캔 로그에서 누락 경고 없음 확인 |
 | 위험 확인: location 없는 varying, VS 텍스처 읽기 | 인게임 확인(7차 Vulkan, 8차 OpenGL 3.3, BSL): 대상 엔티티가 단색 파랑. `flat int` varying이 FS까지 전달되고 VS의 `textureSize(gtexture)`가 0보다 큼 | `vec4` varying은 컴파일과 링크만 확인(값 정확도는 미확인) |
 | define 전처리 (`ShaderPreprocessor`, `PipelineMacros`) | 구현됨. 자동 검증(단위 테스트 3개), 실제 서버 팩 6개 파일을 대표 define 조합 2개로 오프라인 전처리해 오류 없음 확인 | 실제 파이프라인 define으로 인게임 확인(효과 추출과 함께 연결) |
-| AST 효과 추출 (`EffectExtractor`) | 구현됨. 자동 검증(단위 테스트 5개), 실제 서버 팩 `entity`, `item`, `text` 오프라인 분류 확인. 게임 실행 흐름에는 아직 연결하지 않음 | 실제 파이프라인 define과 함께 인게임 로그로 분류 확인, 주입기 연결 |
+| AST 효과 추출 (`EffectExtractor`, `EffectCatalog`) | 구현됨. 자동 검증(단위 테스트 5개), 실제 서버 팩 `entity`, `item`, `text` 오프라인 분류 확인. 셰이더팩 로드 때 리소스팩이 셰이더를 바꾼 파이프라인마다 실제 define으로 추출해 `[effects]` 로그로만 남김(주입에는 아직 쓰지 않음) | 인게임 로그 확인(10차): 35개 파이프라인, 실패 0, entity 계열 분류 일치. 함수로 감싼 정사영 검사는 오프라인으로 고침(인게임 확인 대기). 상수 varying 접기도 오프라인으로 확인. 남은 것: 추출 시간(2.8초, 렌더 스레드), 주입기 연결 |
 | 새 uniform 등록(Vulkan 배치) | 미구현 | - |
 | 셰이더팩 로드 시 미리 생성 | 구현됨. Vulkan + BSL에서 생성과 준비 오류 없음을 로그로 확인(3차) | OpenGL, 로드 시간 증가 분리 측정 |
 | 합성 폴백 변형 | 구현됨. replay 중에만 ShaderSynthesizer 반환값에 주입 | 해당 프로그램이 없는 셰이더팩으로 확인 |
