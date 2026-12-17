@@ -61,6 +61,8 @@
   `listResourceStacks("shaders")`를 읽는다. overlay와 filter가 바닐라와 똑같이 반영된다. 스택의 마지막이 실제 적용 파일이고,
   같은 스택의 `vanilla` 팩 항목과 내용(LF 정규화)을 비교한다. 바닐라에 없는 파일은 ADDED로 따로 표시한다
   (이전 버전 이름 `rendertype_*`처럼 26.4가 읽지 않는 파일일 수 있다).
+- 바뀐 파일 목록은 minecraft 네임스페이스만 남기지만, include 파일은 **모든 네임스페이스**에서 적용 소스와 바닐라 소스를 함께 모은다.
+  실제 팩은 `#include <vellum:form.glsl>`처럼 다른 네임스페이스를 가리킨다.
 - 선택 사항인 매니페스트 `assets/shaderinsert/inject.json`이 있으면 자동 분석보다 우선한다:
   어떤 hook인지, 어떤 파이프라인에 넣을지, 끌지 말지, uniform 매핑을 직접 적어 정밀하게 제어한다.
   → "리소스팩 내 정보 기반 필터링"이 이것이다.
@@ -68,6 +70,14 @@
 ### 3.2 EffectExtractor (AST diff → 효과 IR)
 - 대상 파이프라인의 define 집합(`RenderPipeline`의 shader defines)으로 리소스팩 파일과 바닐라 파일을
   **똑같이 전처리**한 뒤 glsl-transformer로 파싱해서 diff한다. define마다 따로 처리하므로 `#ifdef` 분기는 컴파일 시점에 정해진다.
+- 전처리 순서:
+  1. **include 펼치기** (`IncludeExpander`, 구현됨): 26.4 바닐라는 shaderc의 `GL_GOOGLE_include_directive`로 include를 처리하고,
+     `<...>`와 `"..."` 모두 이름을 Identifier로 읽는다(상대 경로 없음, 네임스페이스 생략 시 minecraft,
+     `ns:a/b.glsl` → `ns:shaders/include/a/b.glsl`). 같은 규칙으로 리소스팩 쪽은 적용 소스, 바닐라 쪽은 바닐라 소스로 펼친다.
+     조건부 컴파일은 아직 평가하지 않으므로 모든 include를 펼치고, 없는 파일은 `#error`로 바꿔 활성 분기에서만 실패하게 한다.
+  2. **define 전처리**: 파이프라인 define과 바닐라 컴파일러가 넣는 매크로(`RENDERPEARL_*`)로 조건부 컴파일을 평가한다.
+     Iris가 번들한 jcpp(1.4.14)를 쓸 수 있다.
+  3. **파싱**: Iris가 번들한 glsl-transformer(3.0.0-pre3)로 AST를 만든다.
 - 효과 IR의 hook 종류:
 
 | Hook | 의미 | 셰이더팩 쪽 주입 방식 |
@@ -77,10 +87,30 @@
 | `FS_ALBEDO` | `texture(Sampler0)` 뒤 색 변형 | 셰이더팩의 `gtexture` 샘플 호출을 `si_albedo(…)`로 감싼다 |
 | `FS_DISCARD` | 조건부 discard | FS `main()` 맨 앞에 넣는다 |
 | `FS_EMISSIVE` | 바닐라 `EMISSIVE` 또는 lightmap 무시 효과 | lightmap 좌표 입력을 최대값으로 바꾼다(대부분 팩에서 발광으로 동작) |
+| `FS_UV` | 텍스처를 읽기 **전에** 좌표를 다시 계산 (팔다리 UV 재배치, 아틀라스 오프셋 등) | 셰이더팩의 `gtexture` 샘플 호출 좌표 인자를 `si_uv(…)`로 감싼다. 계산에 쓰는 varying은 `VS_VARYING`으로 함께 넘긴다 |
 | `VS_CLIP_OVERRIDE` | `gl_Position`을 clip 공간에서 직접 조작 (대체 경로) | 셰이더팩 `gl_Position` 대입 뒤에 덮어쓴다. TAA 지터와 그림자가 어긋날 수 있어 기본값은 꺼짐 |
 
 - 바닐라와 같은 코드(조명, 안개, 오버레이, OIT)는 제거한다. 분류가 확실하지 않은 diff는 **주입하지 않고 로그만 남긴다**.
   필요하면 매니페스트로 보완한다.
+- `VS_VARYING` 규칙: 리소스팩은 `layout(location = N)`을 명시한다(26.4 바닐라 형식). 셰이더팩 varying과 번호가 겹칠 수 있으므로
+  주입할 때 location 한정자를 지우고 `si_` 이름으로만 넘긴다. `flat` 같은 보간 한정자는 유지한다.
+  Vulkan 2단계에서 location이 다시 배정되는지는 확인이 필요하다.
+- 셰이더 단계별 sampler: 리소스팩 VS가 `Sampler0`을 읽으면(`textureSize`, `texelFetch`) 셰이더팩 VS에도 `gtexture`를 선언해야 한다.
+  Iris가 VS 단계 sampler를 배치하는지 확인이 필요하다.
+- **색을 통째로 바꾸고 바로 return하는 FS 코드**는 디퍼드 셰이더팩에서 그대로 옮길 수 없다(다른 출력 버퍼를 쓰지 않게 된다).
+  `FS_ALBEDO`로 색만 바꾸고 셰이더팩 본문은 계속 실행하는 방식으로만 다루며, 자동 분류하지 않고 매니페스트로만 허용한다.
+
+#### 3.2.1 실제 사례: HyperFarm 서버 팩 `entity.vsh/fsh` (2026-12-17 분석)
+ModelEngine 아바타 렌더링. include를 펼치면 바닐라 199/409줄이 596/1066줄이 된다.
+
+| 리소스팩 코드 | 분류 |
+|---|---|
+| `rigUnmarked(Position, ...)`와 `SPACING` 칸 디코드로 팔다리 정점을 원래 위치로 옮기고, 이후 `gl_Position`과 fog에 `pos`를 쓴다 | `VS_INPUT` (Position 대체) |
+| `layout(location = 8~11)` varying 4개 (`texCoord1`, `flat int limbPart`, `flat vec3 portraitColor`, `ownRig`) | `VS_VARYING` (location 제거) |
+| 팔다리 번호와 슬림 판정(`texelFetch(Sampler0, ...)`)으로 `uv`를 다시 계산한 뒤 `texture(Sampler0, uv)` | `FS_UV` |
+| `rigHidden(ownRig)`이면 discard | `FS_DISCARD` |
+| `ProjMat[2][3] == 0.0`(직교 투영, GUI) 조건의 초상 렌더링과 색 덮어쓰기 후 return | GUI 전용. Iris 월드 패스에서는 조건이 거짓이므로 주입 대상에서 뺀다 |
+| VS의 `textureSize(Sampler0, 0)` | VS 단계 sampler 필요 |
 
 ### 3.3 SymbolMapper (바닐라 → Iris/셰이더팩)
 - UBO 멤버와 입력 매핑 표 예시:

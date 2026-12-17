@@ -21,7 +21,7 @@ ShaderInsert는 리소스팩 코어 셰이더의 효과를 Iris 셰이더팩의 
 - 단일 Gradle 모듈(Kotlin DSL), 패키지 `com.bestnuts.shaderinsert`.
   - `mixin`: Minecraft와 Iris 대상 mixin. 로직은 두지 않고 `iris` 패키지로 위임합니다.
   - `iris`: Iris 연동(`ShaderRecipe` 기록과 replay, `VariantManager`, `PipelineSwapper`).
-  - `resource`: 리소스팩 셰이더 스캔(`ResourceScanner`). 바닐라와 다른 셰이더 파일과 매니페스트를 모은다.
+  - `resource`: 리소스팩 셰이더 스캔(`ResourceScanner`)과 include 펼치기(`IncludeExpander`). `IncludeExpander`는 게임 클래스에 의존하지 않게 유지해서 단위 테스트로 검증한다.
   - `poc`: PoC 전용 코드. 리소스팩 스캔과 AST 주입이 들어오면 대체됩니다.
 - 26.4는 GPU 계층이 섞여 있습니다. `RenderPipeline`, `RenderSystem`, `VertexFormat`은 `com.mojang.blaze3d.*`이고,
   컴파일된 파이프라인, 텍스처, 버퍼는 `com.mojang.renderpearl.*`입니다.
