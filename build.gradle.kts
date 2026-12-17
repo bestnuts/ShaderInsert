@@ -25,6 +25,7 @@ repositories {
         filter { includeGroup("maven.modrinth") }
     }
     maven("https://maven.caffeinemc.net/releases") { name = "CaffeineMC" }
+    mavenCentral()
 }
 
 dependencies {
@@ -35,6 +36,14 @@ dependencies {
     // Iris 내부 클래스에 직접 mixin하므로 정확한 버전에 고정한다.
     implementation("maven.modrinth:sodium:$sodiumVersion")
     implementation("maven.modrinth:iris:$irisVersion")
+
+    testImplementation(platform("org.junit:junit-bom:5.12.2"))
+    testImplementation("org.junit.jupiter:junit-jupiter")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+}
+
+tasks.test {
+    useJUnitPlatform()
 }
 
 java {
