@@ -43,6 +43,9 @@
 - 2026-12-17 인게임 7차 실행(Vulkan, NVIDIA 621.47, BSL v10.1.9, `probe=true`): 시험 코드가 든 변형 11개 생성, 교체 모두 hit,
   Vulkan 검증 경고 없음. 대상 엔티티가 단색 파랑으로 보임을 사람이 확인했습니다. location 없는 varying과
   VS 단계 sampler가 Vulkan에서 동작합니다. 같은 실행의 스캔 로그에 include 누락 경고는 없었습니다.
+- 2026-12-17 인게임 8차 실행(OpenGL 3.3, NVIDIA 621.47, BSL v10.1.9, `probe=true`, ImmediatelyFast 함께 로드):
+  변형 11개 생성, 교체 모두 hit, 오류 없음. 대상 엔티티가 단색 파랑으로 보임을 사람이 확인했습니다.
+  OpenGL에서도 변형 교체가 화면에 반영되고, 두 위험 항목이 동작합니다.
 - Mixin 대상 시그니처는 Iris 1.12.4+mc26.4 jar와 26.4 client jar 바이트코드(`javap`)로 대조했습니다.
 
 ## 주요 현황
@@ -50,14 +53,14 @@
 | 항목 | 현재 상태 | 남은 확인 |
 | --- | --- | --- |
 | ShaderCreator 인자 기록과 replay | 인게임 확인(5차, Vulkan): create 경로로 만든 변형이 화면에 적용됨 | createShadow 화면 확인, createFallback, createFallbackShadow 경로 |
-| `(RenderPipeline, ShaderKey)` 변형 교체 | 인게임 확인(5차, Vulkan + BSL): 드로우 시점 재조회(`WorldRenderPassMixin`)까지 교체해야 화면에 반영됨 | 같은 키의 비대상 파이프라인 유지 화면 확인, OpenGL |
-| PoC 주입(VS 물결, FS 틴트) | 인게임 확인(5차, Vulkan): 엔티티에 효과 적용 | 물결 세부 확인, OpenGL 인게임 확인 |
+| `(RenderPipeline, ShaderKey)` 변형 교체 | 인게임 확인(5차, Vulkan + BSL): 드로우 시점 재조회(`WorldRenderPassMixin`)까지 교체해야 화면에 반영됨 | 같은 키의 비대상 파이프라인 유지 화면 확인 |
+| PoC 주입(VS 물결, FS 틴트) | 인게임 확인(5차 Vulkan, 8차 OpenGL은 probe 색으로 FS 주입 확인) | 물결 세부 확인 |
 | 변형 실패 시 Iris 원본 대체 | 인게임 확인(1차, Vulkan): 생성 실패 시 크래시 없이 Iris 원본으로 그림 | prepare 단계 실패 시 동작 |
 | 셰이더팩 리로드 시 변형 정리 | 구현됨(`destroy` HEAD) | 리로드 반복 시 누수와 크래시 여부 |
 | 그림자 변형 | 구현됨. SHADOW 키에 정점 변형만 주입 | 그림자가 물결을 따라가는지 화면 확인 |
 | 리소스팩 스캔(바닐라 비교, 매니페스트) | 구현됨. `ShaderManager.loadConfigs` RETURN에서 같은 ResourceManager로 `shaders/` 스택을 읽어 바닐라와 다른 파일(MODIFIED, ADDED)과 `inject.json`을 모음. 인게임 로그 확인(6차): 서버 리소스팩의 `entity.vsh/fsh`, `item.vsh/fsh` 등 core 16개 MODIFIED, include 다수 ADDED, 바닐라 판정 정상 | 매니페스트 스키마 미정 |
 | include 펼치기 (`IncludeExpander`) | 구현됨. 자동 검증(단위 테스트 5개), 실제 서버 팩 6개 파일 오프라인 확인 | 인게임 스캔 로그에서 누락 경고 없음 확인 |
-| 위험 확인: location 없는 varying, VS 텍스처 읽기 | 인게임 확인(7차, Vulkan + BSL): 대상 엔티티가 단색 파랑. `flat int` varying이 FS까지 전달되고 VS의 `textureSize(gtexture)`가 0보다 큼 | OpenGL 인게임 확인. `vec4` varying은 컴파일과 링크만 확인(값 정확도는 미확인) |
+| 위험 확인: location 없는 varying, VS 텍스처 읽기 | 인게임 확인(7차 Vulkan, 8차 OpenGL 3.3, BSL): 대상 엔티티가 단색 파랑. `flat int` varying이 FS까지 전달되고 VS의 `textureSize(gtexture)`가 0보다 큼 | `vec4` varying은 컴파일과 링크만 확인(값 정확도는 미확인) |
 | define 전처리와 AST 효과 추출 | 미구현. 실제 팩 분석으로 `FS_UV` hook, varying location 제거 규칙 추가(design-b 3.2) | - |
 | 새 uniform 등록(Vulkan 배치) | 미구현 | - |
 | 셰이더팩 로드 시 미리 생성 | 구현됨. Vulkan + BSL에서 생성과 준비 오류 없음을 로그로 확인(3차) | OpenGL, 로드 시간 증가 분리 측정 |
