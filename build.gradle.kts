@@ -40,6 +40,9 @@ dependencies {
     // Iris가 jar 안에 넣어 런타임에 제공한다. 같은 버전으로 컴파일만 하고 우리 jar에는 넣지 않는다.
     compileOnly("org.anarres:jcpp:1.4.14")
     testImplementation("org.anarres:jcpp:1.4.14")
+    // glsl-transformer도 Iris가 넣어 둔 것과 같은 버전이다(Central 배포본과 클래스가 같고 fabric.mod.json만 다르다).
+    compileOnly("io.github.douira:glsl-transformer:3.0.0-pre3")
+    testImplementation("io.github.douira:glsl-transformer:3.0.0-pre3")
 
     testImplementation(platform("org.junit:junit-bom:5.12.2"))
     testImplementation("org.junit.jupiter:junit-jupiter")

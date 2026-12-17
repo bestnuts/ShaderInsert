@@ -1,0 +1,15 @@
+package com.bestnuts.shaderinsert.effect;
+
+/**
+ * 효과를 셰이더팩 프로그램에 넣는 지점. 자세한 주입 방식은 docs/design-b.md 3.2의 hook 표를 따른다.
+ */
+public enum Hook {
+	/** 정점 입력을 다른 값으로 바꾼다. 셰이더팩의 입력 참조를 대체 값으로 바꿔 넣는다. */
+	VS_INPUT,
+	/** 리소스팩 코드가 단계 사이로 넘기는 값. location 없이 {@code si_} 이름으로 넘긴다. */
+	VS_VARYING,
+	/** 텍스처를 읽기 전에 좌표를 다시 계산한다. 셰이더팩의 텍스처 좌표 인자를 대체 값으로 바꾼다. */
+	FS_UV,
+	/** 조건부 discard. 프래그먼트 {@code main()} 맨 앞에 넣는다. */
+	FS_DISCARD
+}

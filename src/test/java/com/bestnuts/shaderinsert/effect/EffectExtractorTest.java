@@ -1,0 +1,193 @@
+package com.bestnuts.shaderinsert.effect;
+
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * 실제 서버 팩 entity 셰이더와 같은 구조를 줄인 입력으로 분류 규칙을 확인한다(docs/design-b.md 3.2.1).
+ */
+class EffectExtractorTest {
+	private static final String VANILLA_VERTEX = """
+		#version 330
+		layout(std140) uniform Projection { mat4 ProjMat; };
+		layout(std140) uniform DynamicTransforms { mat4 ModelViewMat; vec4 ColorModulator; };
+		layout(location = 0) in vec3 Position;
+		layout(location = 1) in vec2 UV0;
+		layout(location = 0) out float vertexDistance;
+		layout(location = 1) out vec2 texCoord0;
+		float fog_distance(vec3 pos) { return length(pos); }
+		void main() {
+		    gl_Position = ProjMat * ModelViewMat * vec4(Position, 1.0);
+		    vertexDistance = fog_distance(Position);
+		    texCoord0 = UV0;
+		}
+		""";
+
+	private static final String VANILLA_FRAGMENT = """
+		#version 330
+		uniform sampler2D Sampler0;
+		layout(std140) uniform DynamicTransforms { mat4 ModelViewMat; vec4 ColorModulator; };
+		layout(location = 0) in float vertexDistance;
+		layout(location = 1) in vec2 texCoord0;
+		layout(location = 0) out vec4 fragColor;
+		void main() {
+		    vec4 color = texture(Sampler0, texCoord0);
+		    if (color.a < 0.1) {
+		        discard;
+		    }
+		    fragColor = color * ColorModulator;
+		}
+		""";
+
+	/** 정점을 디코드해서 옮기고, 팔다리 번호를 넘기고, GUI 분기와 쓰이지 않는 varying을 가진 버텍스. */
+	private static final String PACK_VERTEX = """
+		#version 330
+		layout(std140) uniform Projection { mat4 ProjMat; };
+		layout(std140) uniform DynamicTransforms { mat4 ModelViewMat; vec4 ColorModulator; };
+		layout(location = 0) in vec3 Position;
+		layout(location = 1) in vec2 UV0;
+		uniform sampler2D Sampler0;
+		layout(location = 0) out float vertexDistance;
+		layout(location = 1) out vec2 texCoord0;
+		layout(location = 2) flat out int part;
+		layout(location = 3) out vec3 marker;
+		const float LIFT = 1024.0;
+		float fog_distance(vec3 pos) { return length(pos); }
+		vec3 decode(vec3 p, out int index) {
+		    index = int(p.y / LIFT);
+		    return p - vec3(0.0, LIFT * float(index), 0.0);
+		}
+		void main() {
+		    int index;
+		    vec3 pos = decode(Position, index);
+		    if (ProjMat[2][3] == 0.0 && pos.z < -2.0) {
+		        pos = vec3(0.0);
+		    }
+		    part = textureSize(Sampler0, 0).x == 64 ? index : 0;
+		    marker = vec3(1.0);
+		    gl_Position = ProjMat * ModelViewMat * vec4(pos, 1.0f);
+		    vertexDistance = fog_distance(pos);
+		    texCoord0 = UV0;
+		}
+		""";
+
+	/** 숨김 discard, 팔다리 UV 재배치, 색을 덮어쓰고 return하는 분기를 가진 프래그먼트. varying 이름이 버텍스와 다르다. */
+	private static final String PACK_FRAGMENT = """
+		#version 330
+		uniform sampler2D Sampler0;
+		layout(std140) uniform DynamicTransforms { mat4 ModelViewMat; vec4 ColorModulator; };
+		layout(location = 0) in float vertexDistance;
+		layout(location = 1) in vec2 texCoord0;
+		layout(location = 2) flat in int limb;
+		layout(location = 0) out vec4 fragColor;
+		const float LIMB_COLUMNS = 8.0;
+		vec2 remap(vec2 uv, int l) { return uv * 0.5 + vec2(float(l) / LIMB_COLUMNS, 0.0); }
+		vec3 unused_helper(vec3 c) { return c.bgr; }
+		void main() {
+		    if (limb < 0) {
+		        discard;
+		    }
+		    if (vertexDistance > 1000.0) {
+		        fragColor = vec4(1.0, 0.0, 1.0, 1.0);
+		        return;
+		    }
+		    vec2 uv = texCoord0;
+		    if (limb > 0) {
+		        uv = remap(uv, limb);
+		    }
+		    vec4 color = texture(Sampler0, uv);
+		    if (color.a < 0.1) {
+		        discard;
+		    }
+		    fragColor = color * ColorModulator;
+		}
+		""";
+
+	@Test
+	void classifiesEntityStyleEffects() throws Exception {
+		ProgramEffects effects = EffectExtractor.extract(VANILLA_VERTEX, PACK_VERTEX, VANILLA_FRAGMENT, PACK_FRAGMENT);
+
+		assertEquals(Set.of(Hook.VS_INPUT, Hook.VS_VARYING, Hook.FS_UV, Hook.FS_DISCARD), effects.hooks());
+
+		StageEffects vertex = effects.vertex();
+		assertEquals(Map.of("Position", "pos"), vertex.inputReplacements());
+		assertEquals(List.of(
+			"int index;",
+			"vec3 pos = decode(Position, index);",
+			"part = textureSize(Sampler0, 0).x == 64 ? index : 0;",
+			"texCoord0 = UV0;"), vertex.prologue());
+		assertEquals(Set.of("Position", "UV0", "Sampler0"), vertex.externals());
+		assertEquals(2, vertex.globals().size());
+		assertTrue(vertex.globals().get(0).startsWith("const float LIFT"));
+		assertTrue(vertex.globals().get(1).startsWith("vec3 decode("));
+
+		StageEffects fragment = effects.fragment();
+		assertEquals("uv", fragment.uvReplacement());
+		assertEquals(List.of(
+			"if (limb < 0) { discard; }",
+			"vec2 uv = texCoord0;",
+			"if (limb > 0) { uv = remap(uv, limb); }"), fragment.prologue());
+		assertEquals(Set.of(), fragment.externals());
+		assertEquals(2, fragment.globals().size(), fragment.globals().toString());
+
+		// 프래그먼트의 limb는 location 2로 버텍스의 part와 짝지어진다. 바닐라 texCoord0도 효과 코드가 읽으므로 함께 넘긴다.
+		assertEquals(List.of(
+			new Varying("part", "limb", "flat", "int", "", true),
+			new Varying("texCoord0", "texCoord0", "", "vec2", "", false)), effects.varyings());
+
+		assertEquals(1, effects.unclassified().size(), effects.unclassified().toString());
+		assertTrue(effects.unclassified().get(0).startsWith("fragment: early return"));
+		assertTrue(effects.dropped().stream().anyMatch(d -> d.contains("unused varying write: marker")), effects.dropped().toString());
+		assertTrue(effects.dropped().stream().anyMatch(d -> d.contains("GUI-only branch")), effects.dropped().toString());
+	}
+
+	@Test
+	void identicalShadersHaveNoEffects() throws Exception {
+		ProgramEffects effects = EffectExtractor.extract(VANILLA_VERTEX, VANILLA_VERTEX, VANILLA_FRAGMENT, VANILLA_FRAGMENT);
+
+		assertTrue(effects.isEmpty());
+		assertTrue(effects.unclassified().isEmpty(), effects.unclassified().toString());
+		assertTrue(effects.dropped().isEmpty(), effects.dropped().toString());
+	}
+
+	@Test
+	void literalSpellingAndFormattingAreNotEffects() throws Exception {
+		String vertex = VANILLA_VERTEX.replace("vec4(Position, 1.0)", "vec4( Position , 1.0f )");
+		String fragment = VANILLA_FRAGMENT.replace("color.a < 0.1", "color.a < 1e-1");
+
+		ProgramEffects effects = EffectExtractor.extract(VANILLA_VERTEX, vertex, VANILLA_FRAGMENT, fragment);
+
+		assertTrue(effects.isEmpty());
+		assertTrue(effects.unclassified().isEmpty(), effects.unclassified().toString());
+	}
+
+	@Test
+	void colorChangesAfterSamplingAreLeftUnclassified() throws Exception {
+		String fragment = VANILLA_FRAGMENT.replace("    if (color.a < 0.1) {",
+			"    color.rgb *= vec3(1.0, 0.5, 0.5);\n    if (color.a < 0.1) {");
+
+		ProgramEffects effects = EffectExtractor.extract(VANILLA_VERTEX, VANILLA_VERTEX, VANILLA_FRAGMENT, fragment);
+
+		assertTrue(effects.isEmpty());
+		assertNull(effects.fragment().uvReplacement());
+		assertEquals(1, effects.unclassified().size(), effects.unclassified().toString());
+		assertTrue(effects.unclassified().get(0).contains("color.rgb *= vec3"));
+	}
+
+	@Test
+	void parseErrorsAreReported() {
+		EffectExtractor.ExtractionException error = org.junit.jupiter.api.Assertions.assertThrows(
+			EffectExtractor.ExtractionException.class,
+			() -> EffectExtractor.extract(VANILLA_VERTEX, "void main() { int = ; }", VANILLA_FRAGMENT, VANILLA_FRAGMENT));
+		assertTrue(error.getMessage().startsWith("pack vertex"), error.getMessage());
+		assertFalse(error.getMessage().isEmpty());
+	}
+}
