@@ -11,6 +11,6 @@ public final class ShaderInsertClient implements ClientModInitializer {
 
 	@Override
 	public void onInitializeClient() {
-		LOGGER.info("ShaderInsert PoC loaded. Target pipelines: {}", PocConfig.targets());
+		LOGGER.info("ShaderInsert PoC loaded ({})", PocConfig.describe());
 	}
 }

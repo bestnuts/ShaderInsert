@@ -1,31 +1,48 @@
 package com.bestnuts.shaderinsert.poc;
 
+import com.bestnuts.shaderinsert.ShaderInsertClient;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
+import net.fabricmc.loader.api.FabricLoader;
 
+import java.io.IOException;
+import java.io.Reader;
+import java.io.Writer;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.regex.Pattern;
 
 /**
  * PoC 전용 설정. 나중에 리소스팩 스캔 결과(ResourceScanner)로 대체된다.
  * <p>
- * 대상 파이프라인은 JVM 옵션 {@code -Dshaderinsert.poc.targets=entity_cutout,item_cutout}으로 바꿀 수 있다.
- * 값은 파이프라인 ID 경로의 마지막 구간과 비교한다 (예: {@code minecraft:pipeline/entity_cutout}).
- * 26.4의 OIT 변형 접두사({@code oit_<stage>_})는 무시한다.
- * <p>
- * {@code -Dshaderinsert.poc.logPipelines=true}이면 Iris가 덮어쓰는 파이프라인 ID와 키를 처음 한 번씩 로그로 남긴다.
+ * 값은 다음 순서로 정한다: {@code config/shaderinsert-poc.properties} 파일, JVM 시스템 속성, 기본값.
+ * 파일이 없으면 기본값으로 만든다(JVM 인자를 넣을 수 없는 런처용).
+ * <ul>
+ *   <li>{@code targets}: 대상 파이프라인. 파이프라인 ID 경로의 마지막 구간과 비교한다
+ *       (예: {@code minecraft:pipeline/entity_cutout}). 26.4의 OIT 변형 접두사({@code oit_<stage>_})는 무시한다.</li>
+ *   <li>{@code logPipelines}: Iris가 덮어쓰는 파이프라인 ID와 키를 처음 한 번씩 로그로 남긴다.</li>
+ * </ul>
  */
 public final class PocConfig {
+	private static final String FILE_NAME = "shaderinsert-poc.properties";
+	private static final String KEY_TARGETS = "targets";
+	private static final String KEY_LOG_PIPELINES = "logPipelines";
+	private static final Pattern OIT_PREFIX = Pattern.compile("^oit_[a-z0-9]+_");
+
+	private static final Properties FILE = load();
+
 	private static final List<String> TARGETS = Arrays.stream(
-			System.getProperty("shaderinsert.poc.targets", "entity_cutout").split(","))
+			value(KEY_TARGETS, "entity_cutout").split(","))
 		.map(String::trim)
 		.filter(s -> !s.isEmpty())
 		.toList();
 
-	public static final boolean LOG_PIPELINES = Boolean.getBoolean("shaderinsert.poc.logPipelines");
-	private static final Pattern OIT_PREFIX = Pattern.compile("^oit_[a-z0-9]+_");
+	public static final boolean LOG_PIPELINES = Boolean.parseBoolean(value(KEY_LOG_PIPELINES, "false"));
 
 	private static final Map<RenderPipeline, Boolean> CACHE = new IdentityHashMap<>();
 
@@ -34,6 +51,10 @@ public final class PocConfig {
 
 	public static List<String> targets() {
 		return TARGETS;
+	}
+
+	public static String describe() {
+		return "targets=" + TARGETS + ", logPipelines=" + LOG_PIPELINES;
 	}
 
 	public static boolean isTarget(RenderPipeline pipeline) {
@@ -45,5 +66,44 @@ public final class PocConfig {
 			CACHE.put(pipeline, cached);
 		}
 		return cached;
+	}
+
+	private static String value(String key, String fallback) {
+		String fromFile = FILE.getProperty(key);
+		if (fromFile != null && !fromFile.isBlank()) {
+			return fromFile.trim();
+		}
+		return System.getProperty("shaderinsert.poc." + key, fallback);
+	}
+
+	private static Properties load() {
+		Properties properties = new Properties();
+		Path path = FabricLoader.getInstance().getConfigDir().resolve(FILE_NAME);
+		try {
+			if (Files.exists(path)) {
+				try (Reader reader = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
+					properties.load(reader);
+				}
+			} else {
+				writeDefault(path);
+			}
+		} catch (IOException e) {
+			ShaderInsertClient.LOGGER.warn("Could not read {}; using defaults", path, e);
+		}
+		return properties;
+	}
+
+	private static void writeDefault(Path path) throws IOException {
+		Files.createDirectories(path.getParent());
+		try (Writer writer = Files.newBufferedWriter(path, StandardCharsets.UTF_8)) {
+			writer.write("""
+				# ShaderInsert PoC settings. Restart the game after editing.
+				# Pipelines to replace with variant programs (last segment of the pipeline id, comma separated).
+				# Leave empty to fall back to -Dshaderinsert.poc.targets or the default (entity_cutout).
+				targets=
+				# true: log every pipeline Iris overrides together with its ShaderKey (once each).
+				logPipelines=false
+				""");
+		}
 	}
 }
