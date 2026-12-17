@@ -74,6 +74,13 @@
   `wheelItem` discard와 `vellumHitQuad` discard가 사라졌습니다. 남은 효과는 바닐라 varying 2개(`texCoord0`, `vertexColor`)와
   `isExitButton` discard 하나이고, 미분류는 20개에서 16개로 줄었습니다. `entity`에서는 `portraitColor`가 상수로 접혔지만 조건이 성분 비교(`.x`)라
   초상 분기는 그대로 미분류입니다. `entity`, `item`, `text`의 hook은 바뀌지 않았습니다.
+- 2026-12-18 추출 시간 오프라인 확인: glsl-transformer가 스레드 간 공유 상태를 가져 병렬 추출이 `ConcurrentModificationException`으로
+  실패하므로 작업 스레드 이동은 하지 않았습니다. 대신 문장 분석이 셰이더 전체 인덱스를 문장마다 훑던 부분을 하위 트리 순회로 바꿔
+  `text` 추출이 486ms에서 343ms로(JIT 예열 전 첫 실행 기준) 줄었고 분류 결과는 같습니다. 전처리 결과를 키로 한 추출 캐시를 더해
+  같은 서버 재입장과 전처리 결과가 같은 파이프라인은 추출을 건너뜁니다.
+- 2026-12-18 인게임 12차 실행(Vulkan, 같은 게임에서 서버 입장, 퇴장, 재입장): 첫 입장 추출 합계 2421ms(10차 2818ms, 11차 3698ms),
+  `text` 조합은 여전히 390~495ms입니다. 재입장 때는 35개 모두 `reused`로 합계 712ms였고, 남은 시간은 include 펼치기와 전처리입니다
+  (`text` 조합당 약 100~117ms). 실패와 변형 오류는 없었습니다.
 - 2026-12-18 인게임 11차 실행(Vulkan, BSL v10.1.9, 서버 입장 후 퇴장): 입장 때 서버 팩 스캔 뒤 재생성이 한 번 일어나고
   `end_sky`가 `varyings=2`, entity 계열이 4개 hook으로 오프라인 결과와 같게 분류됐습니다(35개, 실패 0, 추출 합계 3698ms).
   퇴장 때는 스캔이 시작 상태(1개 MODIFIED)로 돌아가면서 재생성 로그와 Iris의 `Destroying pipeline minecraft:overworld`가 나왔고,
@@ -95,7 +102,7 @@
 | include 펼치기 (`IncludeExpander`) | 구현됨. 자동 검증(단위 테스트 5개), 실제 서버 팩 6개 파일 오프라인 확인 | 인게임 스캔 로그에서 누락 경고 없음 확인 |
 | 위험 확인: location 없는 varying, VS 텍스처 읽기 | 인게임 확인(7차 Vulkan, 8차 OpenGL 3.3, BSL): 대상 엔티티가 단색 파랑. `flat int` varying이 FS까지 전달되고 VS의 `textureSize(gtexture)`가 0보다 큼 | `vec4` varying은 컴파일과 링크만 확인(값 정확도는 미확인) |
 | define 전처리 (`ShaderPreprocessor`, `PipelineMacros`) | 구현됨. 자동 검증(단위 테스트 3개), 실제 서버 팩 6개 파일을 대표 define 조합 2개로 오프라인 전처리해 오류 없음 확인 | 실제 파이프라인 define으로 인게임 확인(효과 추출과 함께 연결) |
-| AST 효과 추출 (`EffectExtractor`, `EffectCatalog`) | 구현됨. 자동 검증(단위 테스트 5개), 실제 서버 팩 `entity`, `item`, `text` 오프라인 분류 확인. 셰이더팩 로드 때 리소스팩이 셰이더를 바꾼 파이프라인마다 실제 define으로 추출해 `[effects]` 로그로만 남김(주입에는 아직 쓰지 않음) | 인게임 로그 확인(10차): 35개 파이프라인, 실패 0, entity 계열 분류 일치. 함수로 감싼 정사영 검사는 오프라인으로 고침(인게임 확인 대기). 상수 varying 접기도 오프라인으로 확인. 남은 것: 추출 시간(2.8초, 렌더 스레드), 주입기 연결 |
+| AST 효과 추출 (`EffectExtractor`, `EffectCatalog`) | 구현됨. 자동 검증(단위 테스트 7개), 실제 서버 팩 `entity`, `item`, `text` 오프라인 분류 확인. 셰이더팩 로드 때 리소스팩이 셰이더를 바꾼 파이프라인마다 실제 define으로 추출해 `[effects]` 로그로만 남김(주입에는 아직 쓰지 않음) | 인게임 로그 확인(10차): 35개 파이프라인, 실패 0, entity 계열 분류 일치. 함수로 감싼 정사영 검사는 오프라인으로 고침(인게임 확인 대기). 상수 varying 접기도 오프라인으로 확인. 추출 시간 단축은 인게임 로그 확인(12차: 첫 입장 2421ms, 재입장 712ms). 남은 것: 주입기 연결 |
 | 새 uniform 등록(Vulkan 배치) | 미구현 | - |
 | 셰이더팩 로드 시 미리 생성 | 구현됨. Vulkan + BSL에서 생성과 준비 오류 없음을 로그로 확인(3차) | OpenGL, 로드 시간 증가 분리 측정 |
 | 합성 폴백 변형 | 구현됨. replay 중에만 ShaderSynthesizer 반환값에 주입 | 해당 프로그램이 없는 셰이더팩으로 확인 |
