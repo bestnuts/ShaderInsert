@@ -48,6 +48,21 @@ logPipelines=true
 
 개발 실행(`runClient`)은 `build.gradle.kts`의 `loom.runs.client` JVM 인자로도 지정할 수 있다.
 
+### 위험 확인 시험 (`probe=true`)
+design-b.md 3.2에 남긴 두 위험을 확인한다. 대상 파이프라인 변형에 다음을 더 주입한다.
+- location 한정자 없는 `flat out int`와 `out vec4` varying을 VS에서 FS로 넘긴다.
+- VS에서 셰이더팩의 기본 텍스처 sampler를 `textureSize`, `texelFetch`로 읽는다. VS에 선언이 없으면 `gtexture`를 선언한다.
+
+판정(백엔드마다 따로 본다):
+
+| 화면 | 뜻 |
+|---|---|
+| 대상 엔티티가 단색 파랑 | 두 기능 모두 동작 |
+| 단색 빨강 | varying은 동작, VS 텍스처 크기가 0 (sampler가 VS에 배치되지 않음) |
+| 원래 색 그대로 + `variant failed` 로그 | 컴파일 또는 링크 실패. 오류 메시지로 원인을 가린다 |
+
+실패 원인을 좁히려면 Iris 설정 `enableDebugOptions=true`로 변환 후 소스(`patched_shaders`)를 함께 본다.
+
 ## 알려진 PoC 한계
 - 주입은 정규식 기반이다. 실제 구현은 glsl-transformer AST로 교체한다.
 - 변형 수만큼 셰이더팩 로드 시간이 늘어난다(측정 전).

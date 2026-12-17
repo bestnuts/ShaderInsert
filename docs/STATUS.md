@@ -40,6 +40,9 @@
 - 2026-12-17 오프라인 확인: 서버 팩 zip에서 꺼낸 `entity`, `item`, `text`의 vsh/fsh 6개를 `IncludeExpander`로 펼쳐
   include 누락과 순환 없이 펼쳐짐을 확인했습니다(`entity.vsh` 바닐라 199줄, 팩 596줄). `text`는 `vellum:` 네임스페이스
   include를 써서, include 수집 범위를 모든 네임스페이스로 넓혔습니다. 게임 안에서의 확인은 대기입니다.
+- 2026-12-17 인게임 7차 실행(Vulkan, NVIDIA 621.47, BSL v10.1.9, `probe=true`): 시험 코드가 든 변형 11개 생성, 교체 모두 hit,
+  Vulkan 검증 경고 없음. 대상 엔티티가 단색 파랑으로 보임을 사람이 확인했습니다. location 없는 varying과
+  VS 단계 sampler가 Vulkan에서 동작합니다. 같은 실행의 스캔 로그에 include 누락 경고는 없었습니다.
 - Mixin 대상 시그니처는 Iris 1.12.4+mc26.4 jar와 26.4 client jar 바이트코드(`javap`)로 대조했습니다.
 
 ## 주요 현황
@@ -54,6 +57,7 @@
 | 그림자 변형 | 구현됨. SHADOW 키에 정점 변형만 주입 | 그림자가 물결을 따라가는지 화면 확인 |
 | 리소스팩 스캔(바닐라 비교, 매니페스트) | 구현됨. `ShaderManager.loadConfigs` RETURN에서 같은 ResourceManager로 `shaders/` 스택을 읽어 바닐라와 다른 파일(MODIFIED, ADDED)과 `inject.json`을 모음. 인게임 로그 확인(6차): 서버 리소스팩의 `entity.vsh/fsh`, `item.vsh/fsh` 등 core 16개 MODIFIED, include 다수 ADDED, 바닐라 판정 정상 | 매니페스트 스키마 미정 |
 | include 펼치기 (`IncludeExpander`) | 구현됨. 자동 검증(단위 테스트 5개), 실제 서버 팩 6개 파일 오프라인 확인 | 인게임 스캔 로그에서 누락 경고 없음 확인 |
+| 위험 확인: location 없는 varying, VS 텍스처 읽기 | 인게임 확인(7차, Vulkan + BSL): 대상 엔티티가 단색 파랑. `flat int` varying이 FS까지 전달되고 VS의 `textureSize(gtexture)`가 0보다 큼 | OpenGL 인게임 확인. `vec4` varying은 컴파일과 링크만 확인(값 정확도는 미확인) |
 | define 전처리와 AST 효과 추출 | 미구현. 실제 팩 분석으로 `FS_UV` hook, varying location 제거 규칙 추가(design-b 3.2) | - |
 | 새 uniform 등록(Vulkan 배치) | 미구현 | - |
 | 셰이더팩 로드 시 미리 생성 | 구현됨. Vulkan + BSL에서 생성과 준비 오류 없음을 로그로 확인(3차) | OpenGL, 로드 시간 증가 분리 측정 |

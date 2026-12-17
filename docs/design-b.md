@@ -94,9 +94,9 @@
   필요하면 매니페스트로 보완한다.
 - `VS_VARYING` 규칙: 리소스팩은 `layout(location = N)`을 명시한다(26.4 바닐라 형식). 셰이더팩 varying과 번호가 겹칠 수 있으므로
   주입할 때 location 한정자를 지우고 `si_` 이름으로만 넘긴다. `flat` 같은 보간 한정자는 유지한다.
-  Vulkan 2단계에서 location이 다시 배정되는지는 확인이 필요하다.
+  Vulkan에서 location 없는 `flat int`/`vec4` varying이 동작함을 인게임으로 확인했다(STATUS 7차). OpenGL은 확인 대기.
 - 셰이더 단계별 sampler: 리소스팩 VS가 `Sampler0`을 읽으면(`textureSize`, `texelFetch`) 셰이더팩 VS에도 `gtexture`를 선언해야 한다.
-  Iris가 VS 단계 sampler를 배치하는지 확인이 필요하다.
+  VS에 `uniform sampler2D gtexture;`를 선언하면 Iris가 Vulkan에서 VS 단계에도 배치함을 확인했다(STATUS 7차). OpenGL은 확인 대기.
 - **색을 통째로 바꾸고 바로 return하는 FS 코드**는 디퍼드 셰이더팩에서 그대로 옮길 수 없다(다른 출력 버퍼를 쓰지 않게 된다).
   `FS_ALBEDO`로 색만 바꾸고 셰이더팩 본문은 계속 실행하는 방식으로만 다루며, 자동 분류하지 않고 매니페스트로만 허용한다.
 
