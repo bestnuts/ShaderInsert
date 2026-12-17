@@ -2,6 +2,9 @@ package com.bestnuts.shaderinsert.effect;
 
 import io.github.douira.glsl_transformer.ast.node.TranslationUnit;
 import io.github.douira.glsl_transformer.ast.node.abstract_node.ASTNode;
+import io.github.douira.glsl_transformer.ast.node.abstract_node.InnerASTNode;
+import io.github.douira.glsl_transformer.ast.traversal.ASTListener;
+import io.github.douira.glsl_transformer.ast.traversal.ASTWalker;
 import io.github.douira.glsl_transformer.ast.node.declaration.DeclarationMember;
 import io.github.douira.glsl_transformer.ast.node.declaration.FunctionDeclaration;
 import io.github.douira.glsl_transformer.ast.node.declaration.FunctionParameter;
@@ -46,10 +49,12 @@ import org.jetbrains.annotations.Nullable;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -563,24 +568,12 @@ public final class EffectExtractor {
 				// 선언하는 이름은 이 문장이 읽는 값이 아니다(GLSL 초기값은 새 변수 자신을 읽을 수 없다).
 				reads.removeAll(declares);
 			}
-			Root root = node.getRoot();
-			for (Map.Entry<Class<ASTNode>, ? extends Set<ASTNode>> entry : root.nodeIndex.index.entrySet()) {
-				String type = entry.getKey().getSimpleName();
-				boolean assignment = type.endsWith("AssignmentExpression");
-				boolean step = type.startsWith("Increment") || type.startsWith("Decrement");
-				if (!assignment && !step) {
-					continue;
-				}
-				for (ASTNode candidate : entry.getValue()) {
-					if (!within(candidate, node)) {
-						continue;
-					}
-					Expression target = candidate instanceof BinaryExpression binary ? binary.getLeft()
-						: candidate instanceof UnaryExpression unary ? unary.getOperand() : null;
-					String name = rootName(target);
-					if (name != null) {
-						writes.add(name);
-					}
+			for (ASTNode candidate : modifications(node)) {
+				Expression target = candidate instanceof BinaryExpression binary ? binary.getLeft()
+					: candidate instanceof UnaryExpression unary ? unary.getOperand() : null;
+				String name = rootName(target);
+				if (name != null) {
+					writes.add(name);
 				}
 			}
 			// 사용자 함수의 out/inout 자리에 넘긴 변수는 바뀐다. 오버로드는 구분하지 않고 같은 이름의 out 자리를 모두 본다.
@@ -694,27 +687,17 @@ public final class EffectExtractor {
 		Map<String, String> constantOutputs() {
 			Map<String, List<Expression>> values = new HashMap<>();
 			Set<String> variable = new HashSet<>();
-			for (Map.Entry<Class<ASTNode>, ? extends Set<ASTNode>> entry : body.getRoot().nodeIndex.index.entrySet()) {
-				String type = entry.getKey().getSimpleName();
-				boolean assignment = type.endsWith("AssignmentExpression");
-				if (!assignment && !type.startsWith("Increment") && !type.startsWith("Decrement")) {
+			for (ASTNode node : modifications(body)) {
+				Expression target = node instanceof BinaryExpression binary ? binary.getLeft()
+					: node instanceof UnaryExpression unary ? unary.getOperand() : null;
+				String name = rootName(target);
+				if (name == null || !outputs.containsKey(name)) {
 					continue;
 				}
-				for (ASTNode node : entry.getValue()) {
-					if (!within(node, body)) {
-						continue;
-					}
-					Expression target = node instanceof BinaryExpression binary ? binary.getLeft()
-						: node instanceof UnaryExpression unary ? unary.getOperand() : null;
-					String name = rootName(target);
-					if (name == null || !outputs.containsKey(name)) {
-						continue;
-					}
-					if (node instanceof AssignmentExpression plain && plain.getLeft() instanceof ReferenceExpression) {
-						values.computeIfAbsent(name, n -> new ArrayList<>()).add(plain.getRight());
-					} else {
-						variable.add(name);
-					}
+				if (node instanceof AssignmentExpression plain && plain.getLeft() instanceof ReferenceExpression) {
+					values.computeIfAbsent(name, n -> new ArrayList<>()).add(plain.getRight());
+				} else {
+					variable.add(name);
 				}
 			}
 			for (FunctionCallExpression call : descendants(body, FunctionCallExpression.class)) {
@@ -1093,8 +1076,37 @@ public final class EffectExtractor {
 		return parameter.getArraySpecifier() == null ? type : type + ASTPrinter.printCompact(parameter.getArraySpecifier()).strip();
 	}
 
+	/**
+	 * {@code within} 아래(자신 포함)의 {@code type} 노드. 셰이더 전체 인덱스의 노드마다 조상을 거슬러 올라가면 큰 셰이더에서 느리므로,
+	 * 하위 트리의 내부 노드를 먼저 모으고 노드나 그 부모가 거기에 있는지로 판정한다.
+	 */
 	private static <N extends ASTNode> List<N> descendants(ASTNode within, Class<N> type) {
-		return within.getRoot().nodeIndex.getStream(type).filter(node -> within(node, within)).toList();
+		Set<ASTNode> inner = Collections.newSetFromMap(new IdentityHashMap<>());
+		inner.add(within);
+		ASTWalker.walk(new ASTListener() {
+			@Override
+			public void enterEveryNode(InnerASTNode node) {
+				inner.add(node);
+			}
+		}, within);
+		return within.getRoot().nodeIndex.getStream(type)
+			.filter(node -> inner.contains(node) || inner.contains(node.getParent()))
+			.toList();
+	}
+
+	/** {@code within} 아래의 대입(복합 대입 포함)과 증감 식. */
+	private static List<ASTNode> modifications(ASTNode within) {
+		List<ASTNode> out = new ArrayList<>();
+		ASTWalker.walk(new ASTListener() {
+			@Override
+			public void enterEveryNode(InnerASTNode node) {
+				String type = node.getClass().getSimpleName();
+				if (type.endsWith("AssignmentExpression") || type.startsWith("Increment") || type.startsWith("Decrement")) {
+					out.add(node);
+				}
+			}
+		}, within);
+		return out;
 	}
 
 	private static boolean within(ASTNode node, ASTNode ancestor) {
