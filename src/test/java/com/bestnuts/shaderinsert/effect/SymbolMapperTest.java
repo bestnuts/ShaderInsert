@@ -70,6 +70,24 @@ class SymbolMapperTest {
 	}
 
 	@Test
+	void vertexColorMapsToGlColorOnlyInTheVertexStage() {
+		// 서버 팩 end_sky: 정점 색을 varying으로 넘기고 프래그먼트에서 알파로 버린다.
+		StageEffects vertex = stage(List.of(), List.of("texCoord0 = UV0;", "vertexColor = Color;"), Map.of(), null,
+			List.of("Color", "UV0"), Hook.VS_VARYING);
+		StageEffects fragment = stage(List.of(), List.of("if (Color.a == 0.0) { discard; }"), Map.of(), null,
+			List.of("Color"), Hook.FS_DISCARD);
+		ProgramEffects effects = new ProgramEffects(vertex, fragment,
+			List.of(new Varying("texCoord0", "texCoord0", "", "vec2", "", false),
+				new Varying("vertexColor", "vertexColor", "", "vec4", "", false)), List.of(), List.of());
+
+		SymbolMapper.Mapped mapped = SymbolMapper.map(effects, "gtexture", "gtexture");
+
+		assertEquals(List.of("si_texCoord0 = gl_MultiTexCoord0.xy;", "si_vertexColor = gl_Color;"), mapped.vertex().prologue());
+		// 프래그먼트에는 정점 입력이 없다.
+		assertEquals(List.of("fragment: no mapping for vanilla symbol Color"), mapped.unsupported());
+	}
+
+	@Test
 	void unknownVanillaSymbolsAndNewUniformsAreUnsupported() {
 		StageEffects vertex = stage(List.of("uniform sampler2D MaskSampler;"),
 			List.of("vec3 n = Light0_Direction + vec3(texture(MaskSampler, UV0).r) * GameTime;"), Map.of("Position", "n"), null,

@@ -67,10 +67,15 @@ public final class SymbolMapper {
 		}
 	}
 
-	/** 바닐라 정점 입력. 버텍스 단계에서만 쓸 수 있다. */
+	/**
+	 * 바닐라 정점 입력. 버텍스 단계에서만 쓸 수 있다.
+	 * {@code Color}: Iris는 compat와 core 경로 모두 {@code gl_Color}를 {@code iris_Color * ColorModulator}로 바꾼다.
+	 * 원래 정점 색만 꺼내는 공개 이름은 없으므로, {@code ColorModulator}가 기본값(흰색)일 때만 바닐라 {@code Color}와 같다.
+	 */
 	private static final Map<String, String> VERTEX_INPUTS = Map.of(
 		"Position", "gl_Vertex.xyz",
-		"UV0", "gl_MultiTexCoord0.xy");
+		"UV0", "gl_MultiTexCoord0.xy",
+		"Color", "gl_Color");
 
 	/**
 	 * 바닐라 UBO 멤버에 대응하는 셰이더팩 쪽 이름. Iris는 셰이더팩 원문의 {@code iris_} 이름 참조를 거부하므로
