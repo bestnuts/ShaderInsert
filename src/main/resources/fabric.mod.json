@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "shaderinsert",
+  "version": "${version}",
+  "name": "ShaderInsert",
+  "description": "Fuses resource-pack core shader effects into the active Iris shaderpack programs (single pass).",
+  "authors": ["bestnuts"],
+  "contact": {
+    "sources": "https://github.com/bestnuts/ShaderInsert"
+  },
+  "environment": "client",
+  "entrypoints": {
+    "client": ["com.bestnuts.shaderinsert.ShaderInsertClient"]
+  },
+  "mixins": ["shaderinsert.mixins.json"],
+  "depends": {
+    "fabricloader": ">=${loader_version}",
+    "minecraft": "~${minecraft_version}",
+    "java": ">=25",
+    "iris": "1.12.4"
+  }
+}
