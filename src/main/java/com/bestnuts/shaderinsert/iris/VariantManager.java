@@ -21,9 +21,11 @@ import net.irisshaders.iris.vertices.IrisVertexFormats;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -60,6 +62,19 @@ public final class VariantManager {
 	private record VariantKey(RenderPipeline pipeline, ShaderKey key) {
 	}
 
+	/**
+	 * 같은 키(같은 레시피)에 같은 소스를 넣은 변형. Iris도 한 키의 ExtendedShader를 매핑된 여러 파이프라인이 같이 쓰고
+	 * 파이프라인마다 prepare(정점 포맷)와 preparePipelines를 부르므로, 이 단위로 한 번만 만들어 공유한다.
+	 */
+	private record SharedKey(ShaderKey key, @Nullable String vertex, @Nullable String geometry, @Nullable String tessControl,
+							 @Nullable String tessEval, @Nullable String fragment) {
+		static SharedKey of(ShaderKey key, ProgramSource source) {
+			return new SharedKey(key, source.getVertexSource().orElse(null), source.getGeometrySource().orElse(null),
+				source.getTessControlSource().orElse(null), source.getTessEvalSource().orElse(null),
+				source.getFragmentSource().orElse(null));
+		}
+	}
+
 	private VariantManager() {
 	}
 
@@ -73,7 +88,9 @@ public final class VariantManager {
 	public static void buildVariants(IrisRenderingPipeline iris) {
 		BUILT_WITH.put(iris, ResourceScanner.latest());
 		Set<RenderPipeline> withEffects = resolveEffects(iris);
+		long start = System.nanoTime();
 		Map<VariantKey, ExtendedShader> variants = new LinkedHashMap<>();
+		Map<SharedKey, ExtendedShader> shared = new HashMap<>();
 		IrisPipelinesInvoker.shaderinsert$forEachMapping(iris, (pipeline, key) -> {
 			if (key == null || !PocConfig.isTarget(pipeline)) {
 				return;
@@ -83,7 +100,7 @@ public final class VariantManager {
 			}
 			VariantKey variantKey = new VariantKey(pipeline, key);
 			if (!variants.containsKey(variantKey)) {
-				ExtendedShader shader = create(iris, pipeline, key);
+				ExtendedShader shader = create(iris, pipeline, key, shared);
 				if (shader != null) {
 					variants.put(variantKey, shader);
 				}
@@ -91,8 +108,9 @@ public final class VariantManager {
 		});
 		VARIANTS.put(iris, variants);
 		refreshTargets();
-		ShaderInsertClient.LOGGER.info("Built {} variant program(s) for {} pipeline(s) of the shaderpack pipeline",
-			variants.size(), variants.keySet().stream().map(VariantKey::pipeline).distinct().count());
+		ShaderInsertClient.LOGGER.info("Built {} variant(s) for {} pipeline(s) of the shaderpack pipeline, {} compiled program(s) ({} ms)",
+			variants.size(), variants.keySet().stream().map(VariantKey::pipeline).distinct().count(),
+			distinct(variants.values()).size(), (System.nanoTime() - start) / 1_000_000);
 	}
 
 	/**
@@ -147,7 +165,8 @@ public final class VariantManager {
 	}
 
 	@Nullable
-	private static ExtendedShader create(IrisRenderingPipeline iris, RenderPipeline pipeline, ShaderKey key) {
+	private static ExtendedShader create(IrisRenderingPipeline iris, RenderPipeline pipeline, ShaderKey key,
+										 Map<SharedKey, ExtendedShader> shared) {
 		String id = pipeline.getLocation() + " -> " + key;
 		ShaderRecipe recipe = RECIPES.getOrDefault(iris, Map.of()).get(key);
 		if (recipe == null) {
@@ -166,6 +185,11 @@ public final class VariantManager {
 			if (effectSource == null) {
 				return null;
 			}
+			ExtendedShader same = shared.get(SharedKey.of(key, effectSource));
+			if (same != null) {
+				ShaderInsertClient.LOGGER.info("[{}] same source as variant '{}'; sharing it", id, same.getName());
+				return same;
+			}
 		}
 		replaying = true;
 		try {
@@ -175,6 +199,7 @@ public final class VariantManager {
 					PocDebug.dump(variantName, effectSource);
 				}
 				shader = recipe.replayer().replay(variantName, effectSource).shader().get();
+				shared.put(SharedKey.of(key, effectSource), shader);
 			} else if (recipe.kind().isSynthesized()) {
 				synthesizing = recipe.kind();
 				try {
@@ -289,6 +314,7 @@ public final class VariantManager {
 		if (variants == null) {
 			return;
 		}
+		Set<ExtendedShader> failed = Collections.newSetFromMap(new IdentityHashMap<>());
 		variants.entrySet().removeIf(entry -> {
 			try {
 				action.accept(entry.getKey(), entry.getValue());
@@ -296,10 +322,16 @@ public final class VariantManager {
 			} catch (Throwable t) {
 				ShaderInsertClient.LOGGER.error("[{} -> {}] variant {} failed; falling back to Iris program",
 					entry.getKey().pipeline().getLocation(), entry.getKey().key(), step, t);
-				entry.getValue().close();
+				failed.add(entry.getValue());
 				return true;
 			}
 		});
+		if (!failed.isEmpty()) {
+			// 공유한 변형은 그 변형을 쓰는 항목이 모두 빠졌을 때만 닫는다.
+			failed.removeAll(distinct(variants.values()));
+			failed.forEach(ExtendedShader::close);
+			refreshTargets();
+		}
 	}
 
 	@Nullable
@@ -316,11 +348,18 @@ public final class VariantManager {
 	public static void release(IrisRenderingPipeline iris) {
 		Map<VariantKey, ExtendedShader> variants = VARIANTS.remove(iris);
 		if (variants != null) {
-			variants.values().forEach(ExtendedShader::close);
+			// 공유한 변형은 한 번만 닫는다.
+			distinct(variants.values()).forEach(ExtendedShader::close);
 		}
 		RECIPES.remove(iris);
 		BUILT_WITH.remove(iris);
 		refreshTargets();
+	}
+
+	private static Set<ExtendedShader> distinct(Collection<ExtendedShader> shaders) {
+		Set<ExtendedShader> set = Collections.newSetFromMap(new IdentityHashMap<>());
+		set.addAll(shaders);
+		return set;
 	}
 
 	private static void refreshTargets() {
