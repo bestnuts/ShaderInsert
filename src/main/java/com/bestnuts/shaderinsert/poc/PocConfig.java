@@ -37,6 +37,7 @@ public final class PocConfig {
 	private static final String KEY_LOG_PIPELINES = "logPipelines";
 	private static final String KEY_PROBE = "probe";
 	private static final String KEY_INJECT = "inject";
+	private static final String KEY_BREAK_COMPILE = "breakCompile";
 	private static final String ALL = "*";
 	private static final Pattern OIT_PREFIX = Pattern.compile("^oit_[a-z0-9]+_");
 
@@ -53,6 +54,12 @@ public final class PocConfig {
 	/** true: 리소스팩에서 뽑은 효과를 주입한다. false: PoC 하드코딩 주입(물결, 틴트, probe) */
 	public static final boolean INJECT_EFFECTS = !"poc".equalsIgnoreCase(value(KEY_INJECT, "effects"));
 
+	/** 변형 버텍스 셰이더를 일부러 컴파일되지 않게 만들 파이프라인(이름 마지막 부분). 실패 걸러내기 확인용 */
+	private static final List<String> BREAK_COMPILE = Arrays.stream(value(KEY_BREAK_COMPILE, "").split(","))
+		.map(String::trim)
+		.filter(s -> !s.isEmpty())
+		.toList();
+
 	private static final Map<RenderPipeline, Boolean> CACHE = new IdentityHashMap<>();
 
 	private PocConfig() {
@@ -64,7 +71,7 @@ public final class PocConfig {
 
 	public static String describe() {
 		return "targets=" + TARGETS + ", inject=" + (INJECT_EFFECTS ? "effects" : "poc") + ", logPipelines=" + LOG_PIPELINES
-			+ ", probe=" + PROBE;
+			+ ", probe=" + PROBE + (BREAK_COMPILE.isEmpty() ? "" : ", breakCompile=" + BREAK_COMPILE);
 	}
 
 	public static boolean isTarget(RenderPipeline pipeline) {
@@ -76,6 +83,19 @@ public final class PocConfig {
 			CACHE.put(pipeline, cached);
 		}
 		return cached;
+	}
+
+	/**
+	 * breakCompile 대상이면 GLSL 문법은 맞지만 선언하지 않은 이름을 쓰는 줄을 붙여, Iris 변환은 통과하고 드라이버 컴파일에서만
+	 * 실패하게 한다. 대상이 아니면 그대로 돌려준다.
+	 */
+	public static String breakCompileIfRequested(RenderPipeline pipeline, String vertexSource) {
+		String path = pipeline.getLocation().getPath();
+		if (!BREAK_COMPILE.contains(path.substring(path.lastIndexOf('/') + 1))) {
+			return vertexSource;
+		}
+		ShaderInsertClient.LOGGER.warn("[poc] breaking the vertex shader of {} on purpose (breakCompile)", pipeline.getLocation());
+		return vertexSource + "\nfloat si_poc_break = si_poc_undeclared_identifier;\n";
 	}
 
 	private static String value(String key, String fallback) {
@@ -119,6 +139,9 @@ public final class PocConfig {
 				probe=false
 				# effects: inject the effects extracted from resource pack shaders. poc: hard-coded PoC injection (wave, tint, probe).
 				inject=effects
+				# Pipelines whose variant vertex shader is broken on purpose (last segment, comma separated) to check that
+				# a variant that fails to compile is dropped and the shaderpack stays on. Leave empty normally.
+				breakCompile=
 				""");
 		}
 	}

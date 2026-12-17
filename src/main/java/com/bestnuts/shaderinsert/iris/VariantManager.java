@@ -285,7 +285,7 @@ public final class VariantManager {
 				notes.isEmpty() ? "" : " " + notes);
 			return ProgramSourceInvoker.shaderinsert$new(
 				source.getName(),
-				newVertex.source(),
+				PocConfig.breakCompileIfRequested(pipeline, newVertex.source()),
 				source.getGeometrySource().orElse(null),
 				source.getTessControlSource().orElse(null),
 				source.getTessEvalSource().orElse(null),
