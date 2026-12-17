@@ -37,6 +37,10 @@ dependencies {
     implementation("maven.modrinth:sodium:$sodiumVersion")
     implementation("maven.modrinth:iris:$irisVersion")
 
+    // Iris가 jar 안에 넣어 런타임에 제공한다. 같은 버전으로 컴파일만 하고 우리 jar에는 넣지 않는다.
+    compileOnly("org.anarres:jcpp:1.4.14")
+    testImplementation("org.anarres:jcpp:1.4.14")
+
     testImplementation(platform("org.junit:junit-bom:5.12.2"))
     testImplementation("org.junit.jupiter:junit-jupiter")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
