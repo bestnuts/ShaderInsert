@@ -78,6 +78,14 @@
   실패하므로 작업 스레드 이동은 하지 않았습니다. 대신 문장 분석이 셰이더 전체 인덱스를 문장마다 훑던 부분을 하위 트리 순회로 바꿔
   `text` 추출이 486ms에서 343ms로(JIT 예열 전 첫 실행 기준) 줄었고 분류 결과는 같습니다. 전처리 결과를 키로 한 추출 캐시를 더해
   같은 서버 재입장과 전처리 결과가 같은 파이프라인은 추출을 건너뜁니다.
+- 2026-12-18 인게임 16차 실행(Vulkan, BSL, 서버 입장): 그림자 변형이 `Position`을 `shadowModelViewInverse`로 되돌려 효과를 적용하도록
+  고친 뒤 변형 11개가 모두 만들어졌고, 사람이 화면에서 리그 그림자가 보이는 것을 확인했습니다. 모드 관련 오류 로그는 없습니다.
+- 2026-12-18 인게임 15차 실행(Vulkan, BSL, 서버 입장): 매핑을 공개 이름(`gl_ProjectionMatrix`, `gl_ModelViewMatrix`, `gl_TextureMatrix[0]`)으로
+  바꾼 뒤 주입 변형 11개(메인 9, 그림자 2)가 모두 만들어지고 드로우 때 교체됐습니다. 사람이 화면에서 리그가 보이는 것을 확인했습니다.
+  모드 관련 오류 로그는 없습니다. 리그 그림자는 보이지 않았습니다(그림자 패스 좌표계 차이, 16차에서 수정 확인).
+- 2026-12-18 인게임 14차 실행(Vulkan, BSL, 서버 입장): 주입기 첫 실행. 메인 패스 변형 9개가 모두
+  `unsupported internal shader reference: iris_ProjMat`으로 실패해 Iris 원본으로 대체되었고 리그가 보이지 않았습니다(크래시 없음).
+  Iris `TransformPatcher`가 셰이더팩 원문의 `iris_` 이름을 거부하기 때문이며, 그림자 변형 2개는 `gbufferProjection`을 써서 성공했습니다.
 - 2026-12-18 인게임 13차 실행(Vulkan, 서버 입장): 매핑 로그 확인. hook이 있는 27개 파이프라인 중 entity 계열 18개, item 계열, `text_world` 계열 등
   26개가 `mapping=ok`, `end_sky`만 `Color` 미지원으로 오프라인 결과와 같습니다. 추출 합계 2447ms, 실패 0.
 - 2026-12-18 인게임 12차 실행(Vulkan, 같은 게임에서 서버 입장, 퇴장, 재입장): 첫 입장 추출 합계 2421ms(10차 2818ms, 11차 3698ms),
@@ -95,11 +103,12 @@
 | --- | --- | --- |
 | ShaderCreator 인자 기록과 replay | 인게임 확인(5차, Vulkan): create 경로로 만든 변형이 화면에 적용됨 | createShadow 화면 확인, createFallback, createFallbackShadow 경로 |
 | `(RenderPipeline, ShaderKey)` 변형 교체 | 인게임 확인(5차, Vulkan + BSL): 드로우 시점 재조회(`WorldRenderPassMixin`)까지 교체해야 화면에 반영됨 | 같은 키의 비대상 파이프라인 유지 화면 확인 |
+| 효과 주입기 (`EffectInjector`) | 인게임 확인(15차, Vulkan + BSL): 서버 팩 entity 효과를 주입한 변형 11개(메인 9, 그림자 2)가 컴파일되고 교체되어 리그가 보임. 자동 검증(단위 테스트 5개) | OpenGL 화면 확인, item과 text 계열 대상 확대, 세부 화면(머리 숨김, 팔다리 UV, 그림자) 개별 확인 |
 | PoC 주입(VS 물결, FS 틴트) | 인게임 확인(5차 Vulkan, 8차 OpenGL은 probe 색으로 FS 주입 확인) | 물결 세부 확인 |
 | 변형 실패 시 Iris 원본 대체 | 인게임 확인(1차, Vulkan): 생성 실패 시 크래시 없이 Iris 원본으로 그림 | prepare 단계 실패 시 동작 |
 | 셰이더팩 리로드 시 변형 정리 | 구현됨(`destroy` HEAD) | 리로드 반복 시 누수와 크래시 여부 |
 | 리소스팩 셰이더 변경 시 파이프라인 재생성 | 인게임 로그 확인(10차, 11차): 서버 입장 때와 퇴장 때 각각 한 번 재생성되고 새 스캔으로 추출됨, 크래시 없음 | 재생성 중 화면 끊김 체감, 퇴장 뒤 싱글 월드 입장 시 서버 팩 효과가 남지 않는지 |
-| 그림자 변형 | 구현됨. SHADOW 키에 정점 변형만 주입 | 그림자가 물결을 따라가는지 화면 확인 |
+| 그림자 변형 | 인게임 확인(16차, Vulkan + BSL): 리그 그림자가 보임. Iris 그림자 패스가 정점에 `shadowModelView`를 미리 곱하므로 좌표를 되돌린 뒤 효과를 적용하고 다시 곱함. 자동 검증(단위 테스트) | OpenGL 화면 확인, 그림자 세부 모양 확인 |
 | 리소스팩 스캔(바닐라 비교, 매니페스트) | 구현됨. `ShaderManager.loadConfigs` RETURN에서 같은 ResourceManager로 `shaders/` 스택을 읽어 바닐라와 다른 파일(MODIFIED, ADDED)과 `inject.json`을 모음. 인게임 로그 확인(6차): 서버 리소스팩의 `entity.vsh/fsh`, `item.vsh/fsh` 등 core 16개 MODIFIED, include 다수 ADDED, 바닐라 판정 정상 | 매니페스트 스키마 미정 |
 | include 펼치기 (`IncludeExpander`) | 구현됨. 자동 검증(단위 테스트 5개), 실제 서버 팩 6개 파일 오프라인 확인 | 인게임 스캔 로그에서 누락 경고 없음 확인 |
 | 위험 확인: location 없는 varying, VS 텍스처 읽기 | 인게임 확인(7차 Vulkan, 8차 OpenGL 3.3, BSL): 대상 엔티티가 단색 파랑. `flat int` varying이 FS까지 전달되고 VS의 `textureSize(gtexture)`가 0보다 큼 | `vec4` varying은 컴파일과 링크만 확인(값 정확도는 미확인) |

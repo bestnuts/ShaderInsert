@@ -165,22 +165,29 @@ ModelEngine 아바타 렌더링. include를 펼치면 바닐라 199/409줄이 59
 | --- | --- | --- |
 | `Position` (VS만) | `gl_Vertex.xyz` | 두 경로 모두 `gl_Vertex`를 `iris_Position`으로 바꾸고 선언도 넣는다 |
 | `UV0` (VS만) | `gl_MultiTexCoord0.xy` | 두 경로 모두 `iris_UV0`로 바꾼다 |
-| `ProjMat` | `iris_ProjMat` | `projectionMatrix`는 `iris_undoRevZ(iris_ProjMat)`라 바닐라(reversed depth)와 값이 다르다 |
-| `ModelViewMat`, `TextureMat`, `ColorModulator`, `ModelOffset` | `iris_transforms.<이름>` | Iris가 항상 넣는 `iris_DynamicTransforms` 블록 |
-| `GameTime`, `ScreenSize`, `GlintAlpha`, `CameraBlockPos`, `CameraOffset` 등 | `iris_globalInfo.<이름>` | 항상 넣는 `iris_Globals` 블록 |
-| `FogColor`, `FogEnvironmentalStart` 등 | `iris_fogP.<이름>` | 항상 넣는 `iris_Fog` 블록 |
+| `ProjMat` | `gl_ProjectionMatrix` (그림자 패스는 `gbufferProjection`) | Iris가 `iris_undoRevZ(iris_ProjMat)`로 바꾼다. 깊이 성분만 바닐라(reversed depth)와 다르고 x, y, w 성분은 같다 |
+| `ModelViewMat` | `gl_ModelViewMatrix` | 두 경로 모두 `iris_transforms.ModelViewMat`으로 바꾼다 |
+| `TextureMat` | `gl_TextureMatrix[0]` | 두 경로 모두 `iris_transforms.TextureMat`으로 바꾼다 |
 | `Sampler0` | 셰이더팩 그 단계의 블록 텍스처 이름(`gtexture`, `texture`, `tex`) | 없으면 주입기가 `gtexture`로 선언한다 |
 
-- 정점 입력을 Iris 내부 이름(`iris_Position`)으로 직접 쓰지 않는 이유: Iris가 셰이더팩의 입력 사용에 따라 같은 선언을 넣으므로 중복 선언이 될 수 있다.
-  compat 이름을 쓰면 선언은 Iris가 한 번만 넣는다.
-- 아직 표에 없는 것: `Color`(Iris의 `gl_Color`는 `ColorModulator`가 곱해진 값이라 원래 정점 색이 아니다), `Normal`, `UV1`, `UV2`,
+- **Iris 내부 이름은 쓸 수 없다.** Iris `TransformPatcher`는 셰이더팩 원문에 `iris_`로 시작하는 이름, `irisMain`, `moj_import`가 있으면
+  `unsupported internal shader reference`로 컴파일을 거부한다(STATUS 14차). 그래서 Iris가 자기 UBO 블록 멤버로 바꾸는 compat 이름만 쓴다.
+  주입기는 주입 코드에 이 이름이 있으면 변형을 만들지 않는다.
+- `GameTime`, `ColorModulator`, 안개 값은 Iris 내부 블록에는 있지만 같은 의미의 공개 이름이 없다.
+- 아직 표에 없는 것: `GameTime`, `ColorModulator`, 안개, `Color`(Iris의 `gl_Color`는 `ColorModulator`가 곱해진 값이라 원래 정점 색이 아니다), `Normal`, `UV1`, `UV2`,
   `Sampler1`, `Sampler2`, `Light0_Direction` 등. 이런 심볼을 쓰는 효과는 미지원(`unsupported`)으로 남기고 주입하지 않는다.
 - 효과가 선언한 이름(전역 함수, 상수, 구조체, 함수 매개변수, `main()` 지역 변수)과 varying은 `si_` 접두사를 붙인다. 멤버 접근(`.name`)은 바꾸지 않는다.
   구조체 필드 이름이 바꾸는 이름과 같으면 미지원으로 남긴다.
 - **새 uniform은 Iris uniform 시스템에 등록해야 한다.** Vulkan 2단계는 등록된 uniform만 UBO/push constant로 내린다.
   효과가 전역 `uniform`, `in`, `out`, `buffer`를 선언하면 미지원으로 남긴다. 서버 팩 `entity_cutout_dissolve`의 `DissolveMaskSampler`는
   효과에 들어가지 않고 미분류로 남아서 매핑 대상이 아니다.
-- 확인할 위험: 그림자 패스에서 `iris_ProjMat`이 그림자 투영(정사영)이면, `ProjMat[2][3]`으로 원근 여부를 보는 효과가 메인 패스와 다르게 동작한다.
+- 그림자 패스의 투영은 그림자 정사영이므로, `ProjMat[2][3]`으로 원근 여부를 보는 효과가 메인 패스와 같게 동작하도록 그림자 변형에서는
+  `ProjMat`을 카메라 투영 `gbufferProjection`으로 바꾼다(선언이 없으면 주입기가 선언한다).
+- 그림자 패스의 정점 좌표계: Iris `ShadowRenderer`는 엔티티를 `createShadowModelView`의 PoseStack으로 그려 `shadowModelView`를
+  CPU에서 미리 곱하고 GPU modelview는 단위 행렬로 둔다. 바닐라 효과는 `Position`이 카메라 기준 월드 좌표라고 보고 y축에 붙은 표식을
+  빼므로, 그림자 변형에서는 `Position`을 `(shadowModelViewInverse * gl_Vertex).xyz`로 바꾸고 효과가 바꾼 위치를
+  `shadowModelView`로 다시 곱해 셰이더팩에 넘긴다. `ModelViewMat`은 `gbufferModelView`로 바꾼다. 같은 드로우 안의 정점 계산이라
+  추가 패스는 없다.
 
 ### 3.4 VariantCompiler + PipelineSwapper
 - `VariantKey = (RenderPipeline, ShaderKey)`. 그림자 패스가 있으면 `SHADOW_*` 키 변형도 만든다.
@@ -196,6 +203,18 @@ ModelEngine 아바타 렌더링. include를 펼치면 바닐라 199/409줄이 59
   따라서 변형은 `IrisRenderingPipeline` 생성자에서 `ShaderMap` 생성 직후에 만들고, 준비(prepare)는 Iris와 같은 시점에 한다.
   렌더 중 지연 생성은 할 수 없다.
 - 셰이더팩 로드나 리소스 리로드 때 변형 맵을 다시 만든다(`Iris.reload()` 이벤트 연동).
+- **주입기** (`inject.EffectInjector`): 입력은 Iris가 넘기는 셰이더팩 원문(include와 define 처리 뒤, Iris 1단계 변환 전)이다.
+  셰이더팩 `main()`을 `si_packMain()`으로 바꾸고, 끝에 효과 전역, `si_` varying, 새 `main()`을 붙인다.
+  새 `main()`은 효과 코드(prologue)를 먼저 실행하고 대체 값을 넣은 뒤 `si_packMain()`을 부른다.
+  - `VS_INPUT`: 셰이더팩 코드의 `gl_Vertex`, `vaPosition`, `gl_MultiTexCoord0`, `vaUV0`를 전역 `si_in_*`로 바꾸고(입력 선언 줄은 그대로),
+    `ftransform()`은 `(gl_ModelViewProjectionMatrix * si_in_Vertex)`로 풀어 쓴다. Iris가 `ftransform()`을 `gl_Vertex`로 정의하기 때문이다.
+    `si_in_*` 선언은 `#version`과 `#extension` 바로 뒤에 둔다.
+  - `FS_UV`: 블록 텍스처 이름(`texture`, `gtexture`, `tex`)을 첫 인자로 받는 텍스처 읽기 호출의 좌표 인자를 `si_out_uv`로 바꾼다.
+    다른 텍스처(노멀, 스페큘러) 읽기는 바꾸지 않는다.
+  - `FS_DISCARD`: 새 `main()` 앞부분에서 실행되므로 셰이더팩 본문 전에 버린다.
+  - 그림자 프로그램(`SHADOW_*`)에는 버텍스만 넣고, `ProjMat`은 `gbufferProjection`으로 바꾼다(3.3).
+  - 셰이더팩이 효과가 바꾸는 입력을 읽지 않으면 그 대체는 건너뛰고 로그에 남긴다. `main()`이 하나가 아니거나 매핑할 수 없으면 변형을 만들지 않는다.
+  - 설정 `inject=effects`(기본)가 이 주입기를, `inject=poc`가 PoC 하드코딩 주입을 쓴다. 대상 파이프라인은 여전히 `targets`로 고른다.
 
 ## 4. OpenGL / Vulkan 호환
 

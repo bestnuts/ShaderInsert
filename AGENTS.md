@@ -23,7 +23,8 @@ ShaderInsert는 리소스팩 코어 셰이더의 효과를 Iris 셰이더팩의 
   - `iris`: Iris 연동(`ShaderRecipe` 기록과 replay, `VariantManager`, `PipelineSwapper`).
   - `resource`: 리소스팩 셰이더 스캔(`ResourceScanner`)과 include 펼치기(`IncludeExpander`). `IncludeExpander`는 게임 클래스에 의존하지 않게 유지해서 단위 테스트로 검증한다.
   - `effect`: 리소스팩 셰이더와 바닐라 셰이더의 AST 비교로 hook 단위 효과를 뽑는다(`EffectExtractor`). 게임 클래스에 의존하지 않게 유지해서 단위 테스트로 검증한다.
-  - `poc`: PoC 전용 코드. 리소스팩 스캔과 AST 주입이 들어오면 대체됩니다.
+  - `inject`: 이름을 바꾼 효과를 셰이더팩 원문에 넣는다(`EffectInjector`). 게임 클래스에 의존하지 않게 유지해서 단위 테스트로 검증한다.
+  - `poc`: PoC 전용 코드(설정, 하드코딩 주입). `inject=poc`일 때만 하드코딩 주입을 쓴다.
 - 26.4는 GPU 계층이 섞여 있습니다. `RenderPipeline`, `RenderSystem`, `VertexFormat`은 `com.mojang.blaze3d.*`이고,
   컴파일된 파이프라인, 텍스처, 버퍼는 `com.mojang.renderpearl.*`입니다.
   26.4용 Iris jar와 Iris GitHub 기본 브랜치(`26.3-new`)도 API가 다르므로, **항상 실제 jar를 기준**으로 봅니다.
