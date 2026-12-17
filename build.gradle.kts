@@ -44,6 +44,10 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
+    // 테스트 클래스패스의 Minecraft log4j 설정이 작업 폴더에 logs/를 만든다. 프로젝트 루트를 더럽히지 않게 build 아래에서 실행한다.
+    val testRunDir = layout.buildDirectory.dir("test-run")
+    workingDir(testRunDir)
+    doFirst { testRunDir.get().asFile.mkdirs() }
 }
 
 java {
