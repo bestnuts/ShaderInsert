@@ -88,6 +88,27 @@ class SymbolMapperTest {
 	}
 
 	@Test
+	void parameterNamedLikeABuiltinDoesNotRenameBuiltinCalls() {
+		// 서버 팩 item: 프래그먼트 함수 매개변수 이름이 내장 함수 textureSize와 같다.
+		StageEffects vertex = stage(List.of(), List.of("texSize = textureSize(Sampler0, 0);"), Map.of(), null,
+			List.of("Sampler0"), Hook.VS_VARYING);
+		StageEffects fragment = stage(List.of("vec2 scaled(vec2 uv, vec2 textureSize) { return uv * textureSize; }"),
+			List.of("if (scaled(texSize, vec2(1.0)).x > textureSize(Sampler0, 0).x) { discard; }"), Map.of(), null,
+			List.of("Sampler0"), Hook.FS_DISCARD);
+		ProgramEffects effects = new ProgramEffects(vertex, fragment,
+			List.of(new Varying("texSize", "texSize", "", "vec2", "", true)), List.of(), List.of());
+
+		SymbolMapper.Mapped mapped = SymbolMapper.map(effects, "gtexture", "gtexture");
+
+		assertTrue(mapped.ok(), mapped.unsupported().toString());
+		assertEquals(List.of("si_texSize = textureSize(gtexture, 0);"), mapped.vertex().prologue());
+		assertEquals(List.of("vec2 si_scaled(vec2 si_uv, vec2 si_textureSize) { return si_uv * si_textureSize; }"),
+			mapped.fragment().globals());
+		assertEquals(List.of("if (si_scaled(si_texSize, vec2(1.0)).x > textureSize(gtexture, 0).x) { discard; }"),
+			mapped.fragment().prologue());
+	}
+
+	@Test
 	void unknownVanillaSymbolsAndNewUniformsAreUnsupported() {
 		StageEffects vertex = stage(List.of("uniform sampler2D MaskSampler;"),
 			List.of("vec3 n = Light0_Direction + vec3(texture(MaskSampler, UV0).r) * GameTime;"), Map.of("Position", "n"), null,
@@ -99,11 +120,11 @@ class SymbolMapperTest {
 		SymbolMapper.Mapped mapped = SymbolMapper.map(effects, "gtexture", "gtexture");
 
 		assertFalse(mapped.ok());
-		assertEquals(4, mapped.unsupported().size(), mapped.unsupported().toString());
+		assertEquals(3, mapped.unsupported().size(), mapped.unsupported().toString());
 		assertTrue(mapped.unsupported().stream().anyMatch(u -> u.contains("global uniform")), mapped.unsupported().toString());
 		assertTrue(mapped.unsupported().contains("vertex: no mapping for vanilla symbol Light0_Direction"));
-		// Iris 내부 블록 멤버만 있고 셰이더팩용 공개 이름이 없다.
-		assertTrue(mapped.unsupported().contains("vertex: no mapping for vanilla symbol GameTime"));
+		// GameTime은 frameTimeCounter로 근사한다.
+		assertTrue(mapped.vertex().prologue().get(0).contains("* fract(frameTimeCounter / 1200.0)"), mapped.vertex().prologue().toString());
 		// 정점 입력은 버텍스 단계에서만 바꿀 수 있다.
 		assertTrue(mapped.unsupported().contains("fragment: no mapping for vanilla symbol Position"));
 	}

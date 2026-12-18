@@ -97,11 +97,15 @@ public final class EffectExtractor {
 			+ "|0[xX][0-9a-fA-F]+[uU]?|\\d+[uU]?|[A-Za-z_]\\w*|\\S");
 	private static final String CLIP = "gl_Position";
 	private static final String VERTEX_COLOR = "Color";
+	/** 프래그먼트로 옮긴 텍스처 뒤 색 효과 함수 이름. SymbolMapper가 {@code si_} 접두사를 붙인다 */
+	static final String ALBEDO = "shaderinsertAlbedo";
+	private static final Pattern FIELD_ASSIGNMENT = Pattern.compile("(\\w+)\\.(\\w+) = (.*);");
 	/** 버텍스로 옮긴 틴트를 담는 지역 변수. SymbolMapper가 {@code si_} 접두사를 붙인다 */
 	private static final String TINT = "shaderinsertTint";
 	private static final Pattern COLOR_COPY = Pattern.compile("(\\w+) = Color;");
 	private static final Pattern NO_ARGUMENT_CALL = Pattern.compile("(?:vec4 )?\\w+ = (\\w+)\\(\\);");
 	private static final Pattern MULTIPLY = Pattern.compile("(\\w+) \\*= .*;");
+	private static final Pattern RETURN_NAME = Pattern.compile("return (\\w+);");
 	/** 프래그먼트 단계에서만 뜻이 있는 내장 이름과 함수 */
 	private static final Set<String> FRAGMENT_ONLY = Set.of("gl_FragCoord", "gl_FrontFacing", "gl_PointCoord", "dFdx", "dFdy",
 		"fwidth", "texture", "textureLod", "textureBias", "textureGrad", "texelFetch", "textureSize", "discard");
@@ -165,29 +169,25 @@ public final class EffectExtractor {
 			compareGlobals("vertex", vanillaVertex, packVertex);
 			compareGlobals("fragment", vanillaFragment, packFragment);
 
+			tint = tint();
 			Kept fragment = fragment();
-			// 프래그먼트 효과 코드가 읽는 varying을 버텍스 쪽 이름으로 찾는다. 26.4 셰이더는 location으로 짝짓는다.
-			// 효과가 부르는 전역 함수 안에서 읽는 varying도 넘겨야 한다.
 			Map<String, String> fragmentToVertex = new LinkedHashMap<>();
 			Set<String> missing = new LinkedHashSet<>();
-			for (String name : intersect(withGlobals(packFragment, fragment.reads()).used(), packFragment.inputs.keySet())) {
-				Io in = packFragment.inputs.get(name);
-				Io out = packVertex.findOutput(in);
-				if (out == null) {
-					missing.add(name);
-				} else {
-					fragmentToVertex.put(name, out.name);
-				}
-			}
 			int unclassifiedBefore = unclassified.size();
 			int droppedBefore = dropped.size();
-			Kept vertex = vertex(new LinkedHashSet<>(fragmentToVertex.values()));
-			Set<String> produced = vertex.writes();
-			fragmentToVertex.forEach((fragmentName, vertexName) -> {
-				if (!produced.contains(vertexName)) {
-					missing.add(fragmentName);
-				}
-			});
+			Kept vertex = link(fragment, fragmentToVertex, missing);
+			if (!missing.isEmpty() && tint != null && tint.albedo() != null) {
+				// 텍스처 뒤 색 효과가 버텍스가 만들지 못하는 varying을 읽으면 그 효과만 빼고 팔레트 색 이동으로 돌아간다.
+				unclassified.subList(unclassifiedBefore, unclassified.size()).clear();
+				dropped.subList(droppedBefore, dropped.size()).clear();
+				unclassified.add("fragment: albedo effect needs varying " + String.join(", ", missing)
+					+ " that the kept vertex code does not write; left out");
+				unclassifiedBefore = unclassified.size();
+				tint = tint.withoutAlbedo();
+				fragmentToVertex.clear();
+				missing.clear();
+				vertex = link(fragment, fragmentToVertex, missing);
+			}
 			if (!missing.isEmpty() && !fragment.statements.isEmpty()) {
 				// 버텍스 효과 코드가 만들지 않는 varying을 읽는 프래그먼트 효과는 컴파일되지 않으므로 넣지 않는다.
 				for (Stmt statement : fragment.statements) {
@@ -222,7 +222,6 @@ public final class EffectExtractor {
 					!vanillaVertex.outputs.containsKey(name)));
 			}
 
-			tint = tint();
 			Set<Hook> vertexHooks = EnumSet.noneOf(Hook.class);
 			if (!vertex.inputReplacements.isEmpty() || tint != null) {
 				vertexHooks.add(Hook.VS_INPUT);
@@ -242,8 +241,36 @@ public final class EffectExtractor {
 			}
 			return new ProgramEffects(
 				stage(packVertex, vertex, vertexHooks, true),
-				stage(packFragment, fragment, fragment.hooks, false),
+				stage(packFragment, fragment, fragmentHooks(fragment), false),
 				List.copyOf(varyings), List.copyOf(unclassified), List.copyOf(dropped));
+		}
+
+		/**
+		 * 프래그먼트 효과 코드가 읽는 varying을 버텍스 쪽 이름으로 찾고 그것을 만드는 버텍스 코드를 고른다. 26.4 셰이더는 location으로 짝짓는다.
+		 * 효과가 부르는 전역 함수 안에서 읽는 varying도 넘겨야 한다. 버텍스가 만들지 못하는 varying은 {@code missing}에 넣는다.
+		 */
+		private Kept link(Kept fragment, Map<String, String> fragmentToVertex, Set<String> missing) {
+			Set<String> reads = new HashSet<>(fragment.reads());
+			if (tint != null && tint.albedo() != null) {
+				reads.addAll(tint.albedo().reads());
+			}
+			for (String name : intersect(withGlobals(packFragment, reads).used(), packFragment.inputs.keySet())) {
+				Io in = packFragment.inputs.get(name);
+				Io out = packVertex.findOutput(in);
+				if (out == null) {
+					missing.add(name);
+				} else {
+					fragmentToVertex.put(name, out.name);
+				}
+			}
+			Kept vertex = vertex(new LinkedHashSet<>(fragmentToVertex.values()));
+			Set<String> produced = vertex.writes();
+			fragmentToVertex.forEach((fragmentName, vertexName) -> {
+				if (!produced.contains(vertexName)) {
+					missing.add(fragmentName);
+				}
+			});
+			return vertex;
 		}
 
 		private void compareGlobals(String stage, Unit vanilla, Unit pack) {
@@ -352,6 +379,15 @@ public final class EffectExtractor {
 			}
 			reportUnused("vertex", alignment.added, kept, excluded, packVertex);
 			return new Kept(kept, replacements, null, EnumSet.noneOf(Hook.class), clipDefault);
+		}
+
+		private Set<Hook> fragmentHooks(Kept fragment) {
+			Set<Hook> hooks = EnumSet.noneOf(Hook.class);
+			hooks.addAll(fragment.hooks);
+			if (tint != null && tint.albedo() != null) {
+				hooks.add(Hook.FS_ALBEDO);
+			}
+			return hooks;
 		}
 
 		/** 문장들이 (부르는 전역 함수를 거쳐) uniform을 하나라도 읽는지 */
@@ -533,10 +569,15 @@ public final class EffectExtractor {
 			for (Statement statement : function.getBody().getStatements()) {
 				body.add(new Stmt(statement, packFragment.outParameters, Map.of()));
 			}
-			// 2. 텍스처 값을 담은 변수와, 그 값을 틴트에 곱하는 첫 문장 {@code c *= ...}
+			// 2. 함수가 돌려주는 변수(틴트)와, 텍스처 값을 그 변수에 곱하는 첫 문장 {@code c *= ...}.
+			// 다른 변수(효과 바탕 등)에 텍스처를 먼저 곱해도 틴트는 돌려주는 변수로 정한다.
+			Matcher returned = body.isEmpty() ? null : RETURN_NAME.matcher(body.get(body.size() - 1).text);
+			if (returned == null || !returned.matches()) {
+				return null;
+			}
+			String tint = returned.group(1);
 			Set<String> textureValues = new HashSet<>();
 			int multiply = -1;
-			String tint = null;
 			for (int i = 0; i < body.size() && multiply < 0; i++) {
 				Stmt statement = body.get(i);
 				if (statement.tokens.stream().anyMatch(TEXTURE_FUNCTIONS::contains)) {
@@ -544,12 +585,11 @@ public final class EffectExtractor {
 					continue;
 				}
 				Matcher matcher = MULTIPLY.matcher(statement.text);
-				if (matcher.matches() && !intersect(statement.reads, textureValues).isEmpty()) {
+				if (matcher.matches() && matcher.group(1).equals(tint) && !intersect(statement.reads, textureValues).isEmpty()) {
 					multiply = i;
-					tint = matcher.group(1);
 				}
 			}
-			if (multiply < 0 || !body.get(body.size() - 1).text.equals("return " + tint + ";")) {
+			if (multiply < 0) {
 				return null;
 			}
 			// 3. 곱하기 전까지 틴트 값을 만드는 문장만 거꾸로 따라간다. 구조체 필드(a.b)는 따로 본다.
@@ -607,11 +647,7 @@ public final class EffectExtractor {
 			forbidden.addAll(FRAGMENT_ONLY);
 			forbidden.removeAll(tintInputs);
 			Closure closure = withGlobals(packFragment, free);
-			// 구조체 멤버 이름은 읽는 값이 아니므로 함수와 상수가 읽는 이름만 본다.
-			Set<String> used = new HashSet<>(free);
-			closure.globals().stream().filter(global -> !global.key.startsWith("struct "))
-				.forEach(global -> used.addAll(global.identifiers()));
-			if (!intersect(used, forbidden).isEmpty()
+			if (!intersect(closure.used(), forbidden).isEmpty()
 				|| kept.stream().anyMatch(statement -> statement.tokens.stream().anyMatch(FRAGMENT_ONLY::contains))) {
 				return null;
 			}
@@ -653,23 +689,126 @@ public final class EffectExtractor {
 			Set<String> reads = new HashSet<>(free);
 			reads.removeAll(tintInputs);
 			reads.add(VERTEX_COLOR);
-			return new Tint(List.of("vec4 " + TINT + ";", block.toString()), TINT, List.copyOf(globals), Set.copyOf(reads));
+			return new Tint(List.of("vec4 " + TINT + ";", block.toString()), TINT, List.copyOf(globals), Set.copyOf(reads),
+				albedo(body, multiply, tint));
+		}
+
+		/**
+		 * 텍스처를 곱한 뒤에도 틴트를 바꾸는 문장(애니메이션 효과)이 있으면 함수 전체를 프래그먼트 함수 {@code shaderinsertAlbedo}로 옮긴다
+		 * ({@link Hook#FS_ALBEDO}). 셰이더팩의 블록 텍스처 읽기를 이 함수로 감싸고 셰이더팩이 곱하는 정점 색은 흰색으로 둔다.
+		 * 아무 데서도 읽지 않는 구조체 필드 대입과, 셰이더팩에서 만들 수 없는 varying(바닐라 조명 등)을 읽는 문장은 뺀다.
+		 * 뺀 문장이 이름을 선언하면 옮기지 않는다(null).
+		 */
+		private @Nullable Albedo albedo(List<Stmt> body, int multiply, String tint) {
+			boolean changes = false;
+			for (int i = multiply + 1; i < body.size() - 1; i++) {
+				changes |= body.get(i).writes.contains(tint);
+			}
+			if (!changes) {
+				return null;
+			}
+			Set<String> locals = new HashSet<>();
+			body.forEach(statement -> locals.addAll(statement.declares));
+			List<Stmt> statements = new ArrayList<>(body.subList(0, body.size() - 1));
+			// 쓰이지 않는 필드 대입을 고정점까지 뺀다(필드를 읽는 곳: 남은 문장과 그 문장이 부르는 함수).
+			boolean removed = true;
+			while (removed) {
+				Set<String> fieldsRead = new HashSet<>();
+				Set<String> reads = new HashSet<>();
+				for (Stmt statement : statements) {
+					Matcher assignment = FIELD_ASSIGNMENT.matcher(statement.text);
+					List<String> tokens = assignment.matches() && locals.contains(assignment.group(1))
+						? tokens(assignment.group(3)) : statement.tokens;
+					fieldsRead.addAll(fieldsAfterDot(tokens));
+					reads.addAll(statement.reads);
+				}
+				for (Global global : withGlobals(packFragment, reads).globals()) {
+					if (!global.key.startsWith("struct ")) {
+						fieldsRead.addAll(fieldsAfterDot(global.tokens()));
+					}
+				}
+				removed = statements.removeIf(statement -> {
+					Matcher assignment = FIELD_ASSIGNMENT.matcher(statement.text);
+					return assignment.matches() && locals.contains(assignment.group(1)) && !fieldsRead.contains(assignment.group(2));
+				});
+			}
+			// 같은 이름의 지역 변수가 선언되기 전에 읽는 이름은 바깥(varying, uniform, 전역)의 값이다.
+			List<String> texts = new ArrayList<>();
+			Set<String> reads = new HashSet<>();
+			Set<String> declaredSoFar = new HashSet<>();
+			for (Stmt statement : statements) {
+				Set<String> outer = new HashSet<>(statement.reads);
+				outer.removeAll(declaredSoFar);
+				boolean unavailable = outer.stream()
+					.anyMatch(name -> packFragment.inputs.containsKey(name) && unavailableVarying(name));
+				if (unavailable) {
+					if (!statement.declares.isEmpty()) {
+						return null;
+					}
+					dropped.add("fragment: albedo effect reads a varying the shaderpack cannot get: " + statement.text);
+					continue;
+				}
+				texts.add(statement.text);
+				reads.addAll(outer);
+				declaredSoFar.addAll(statement.declares);
+			}
+			if (!declaredSoFar.contains(tint)) {
+				reads.add(tint);
+			}
+			String text = "vec4 " + ALBEDO + "(vec4 " + ALBEDO + "Input) { " + String.join(" ", texts) + " return " + tint + "; }";
+			return new Albedo(text, Set.copyOf(reads));
+		}
+
+		/**
+		 * 프래그먼트 입력을 만드는 버텍스 문장이 매핑할 수 없는 바닐라 심볼(조명 방향, 라이트맵 등)을 읽거나, 만드는 문장이 없으면 true.
+		 */
+		private boolean unavailableVarying(String fragmentInput) {
+			Io out = packVertex.findOutput(packFragment.inputs.get(fragmentInput));
+			if (out == null) {
+				return true;
+			}
+			Set<String> reads = new HashSet<>();
+			boolean written = false;
+			for (Stmt statement : packVertex.main) {
+				if (statement.writes.contains(out.name)) {
+					written = true;
+					reads.addAll(statement.reads);
+				}
+			}
+			if (!written) {
+				return true;
+			}
+			for (String name : withGlobals(packVertex, reads).used()) {
+				boolean vanilla = vanillaVertex.uniforms.contains(name) || vanillaVertex.inputs.containsKey(name)
+					|| packVertex.uniforms.contains(name) || packVertex.inputs.containsKey(name);
+				if (vanilla && !SymbolMapper.isMapped(name, true)) {
+					return true;
+				}
+			}
+			return false;
 		}
 
 		private StageEffects stage(Unit pack, Kept kept, Set<Hook> hooks, boolean vertex) {
 			Tint tint = vertex ? this.tint : null;
-			if (kept.statements.isEmpty() && kept.inputReplacements.isEmpty() && tint == null) {
+			Albedo albedo = !vertex && this.tint != null ? this.tint.albedo() : null;
+			if (kept.statements.isEmpty() && kept.inputReplacements.isEmpty() && tint == null && albedo == null) {
 				return StageEffects.EMPTY;
 			}
 			Set<String> reads = new HashSet<>();
 			Map<String, String> inputs = new LinkedHashMap<>(kept.inputReplacements);
 			List<String> prologue = new ArrayList<>();
 			List<String> foreign = new ArrayList<>();
-			if (tint != null) {
+			if (tint != null && tint.albedo() != null) {
+				// 색은 프래그먼트 효과 함수가 모두 만들므로 셰이더팩이 곱하는 정점 색은 흰색으로 둔다.
+				inputs.put(VERTEX_COLOR, "vec4(1.0)");
+			} else if (tint != null) {
 				reads.addAll(tint.reads());
 				prologue.addAll(tint.prologue());
 				foreign.addAll(tint.globals());
 				inputs.put(VERTEX_COLOR, tint.result());
+			}
+			if (albedo != null) {
+				reads.addAll(albedo.reads());
 			}
 			for (Stmt statement : kept.statements) {
 				reads.addAll(statement.reads);
@@ -697,6 +836,9 @@ public final class EffectExtractor {
 			}
 			kept.statements.forEach(statement -> prologue.add(statement.text));
 			pack.globals.values().stream().filter(globals::contains).map(g -> g.text).forEach(foreign::add);
+			if (albedo != null) {
+				foreign.add(albedo.text());
+			}
 			return new StageEffects(List.copyOf(foreign), List.copyOf(prologue), Map.copyOf(inputs), kept.uvReplacement,
 				Set.copyOf(externals), Set.copyOf(hooks), kept.clipDefault);
 		}
@@ -759,7 +901,25 @@ public final class EffectExtractor {
 	}
 
 	/** 버텍스로 옮긴 틴트 계산: 버텍스 문장, 결과 변수, 필요한 프래그먼트 전역, 읽는 이름 */
-	private record Tint(List<String> prologue, String result, List<String> globals, Set<String> reads) {
+	private record Tint(List<String> prologue, String result, List<String> globals, Set<String> reads,
+						@Nullable Albedo albedo) {
+		Tint withoutAlbedo() {
+			return new Tint(prologue, result, globals, reads, null);
+		}
+	}
+
+	/** 프래그먼트로 옮긴 텍스처 뒤 색 효과 함수와 그 함수가 읽는 이름 */
+	private record Albedo(String text, Set<String> reads) {
+	}
+
+	private static Set<String> fieldsAfterDot(List<String> tokens) {
+		Set<String> fields = new HashSet<>();
+		for (int i = 1; i < tokens.size(); i++) {
+			if (tokens.get(i - 1).equals(".") && isIdentifier(tokens.get(i))) {
+				fields.add(tokens.get(i));
+			}
+		}
+		return fields;
 	}
 
 	/**
@@ -947,8 +1107,19 @@ public final class EffectExtractor {
 			return tokens;
 		}
 
+		/** 이 선언이 읽는 이름. 구조체 필드 선언 이름은 값을 읽는 것이 아니므로 뺀다(같은 이름의 varying과 헷갈리지 않게) */
 		Set<String> identifiers() {
-			return tokens().stream().filter(EffectExtractor::isIdentifier).collect(Collectors.toSet());
+			List<String> tokens = tokens();
+			boolean struct = key.startsWith("struct ");
+			Set<String> out = new HashSet<>();
+			for (int i = 0; i < tokens.size(); i++) {
+				String token = tokens.get(i);
+				String next = i + 1 < tokens.size() ? tokens.get(i + 1) : "";
+				if (isIdentifier(token) && !(struct && (next.equals(";") || next.equals(",") || next.equals("[")))) {
+					out.add(token);
+				}
+			}
+			return out;
 		}
 	}
 

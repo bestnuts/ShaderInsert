@@ -155,6 +155,17 @@ public final class EffectInjector {
 				notes.add("FS_UV: replaced " + count[0] + " texture read(s) of " + sampler);
 			}
 		}
+		if (stage.hooks().contains(Hook.FS_ALBEDO)) {
+			int[] count = {0};
+			code = wrapTextureReads(code, sampler, SymbolMapper.ALBEDO_FUNCTION, count);
+			if (count[0] == 0) {
+				notes.add("FS_ALBEDO: shaderpack does not read " + sampler + "; albedo effect skipped");
+			} else {
+				// 효과 함수는 셰이더팩 코드 뒤에 붙으므로 앞에서 부를 수 있게 원형을 선언한다.
+				header.add("vec4 " + SymbolMapper.ALBEDO_FUNCTION + "(vec4 color);");
+				notes.add("FS_ALBEDO: wrapped " + count[0] + " texture read(s) of " + sampler);
+			}
+		}
 		if (declareSampler && stage.usesAlbedoSampler()) {
 			header.add("uniform sampler2D gtexture;");
 		}
@@ -296,6 +307,30 @@ public final class EffectInjector {
 			}
 			out.append(code, position, start).append(' ').append(replacement);
 			position = end;
+			count[0]++;
+		}
+		out.append(code, position, code.length());
+		return out.toString();
+	}
+
+	/** {@code read(sampler, ...)} 호출 전체를 {@code function(...)}으로 감싼다. */
+	static String wrapTextureReads(String code, String sampler, String function, int[] count) {
+		Pattern call = Pattern.compile("\\b(" + String.join("|", TEXTURE_READS) + ")\\s*\\(\\s*" + Pattern.quote(sampler)
+			+ "\\s*,");
+		StringBuilder out = new StringBuilder();
+		int position = 0;
+		Matcher matcher = call.matcher(code);
+		while (matcher.find(position)) {
+			int end = matcher.end();
+			while (end >= 0 && end < code.length() && code.charAt(end) != ')') {
+				end = argumentEnd(code, end + (code.charAt(end) == ',' ? 1 : 0));
+			}
+			if (end < 0 || end >= code.length()) {
+				break;
+			}
+			out.append(code, position, matcher.start()).append(function).append('(').append(code, matcher.start(), end + 1)
+				.append(')');
+			position = end + 1;
 			count[0]++;
 		}
 		out.append(code, position, code.length());

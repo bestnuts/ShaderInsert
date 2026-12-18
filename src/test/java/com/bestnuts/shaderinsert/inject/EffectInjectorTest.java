@@ -191,4 +191,22 @@ class EffectInjectorTest {
 		// 효과 코드는 원래 정점 색을 읽는다.
 		assertTrue(out.contains("    vec4 si_tint = gl_Color * 0.5;\n    si_in_Color = si_tint;\n"), out);
 	}
+
+	@Test
+	void albedoEffectWrapsTheShaderpackTextureReads() throws Exception {
+		MappedStage stage = new MappedStage(
+			List.of("vec4 si_shaderinsertAlbedo(vec4 si_shaderinsertAlbedoInput) { return vec4(fract(frameTimeCounter / 1200.0)); }"),
+			List.of(), Map.of(), null, EnumSet.of(Hook.FS_ALBEDO), false);
+
+		EffectInjector.Injected injected = EffectInjector.fragment(PACK_FRAGMENT, stage, List.of(), "texture", false);
+		String out = injected.source();
+
+		assertEquals(List.of("FS_ALBEDO: wrapped 2 texture read(s) of texture"), injected.notes());
+		assertTrue(out.contains("vec4 si_shaderinsertAlbedo(vec4 color);\n"), out);
+		assertTrue(out.contains("uniform float frameTimeCounter;"), out);
+		assertTrue(out.contains("vec4 albedo = si_shaderinsertAlbedo(texture2D(texture, texCoord)) * vec4(1.0);"), out);
+		assertTrue(out.contains("si_shaderinsertAlbedo(texture2DLod(texture, vec2(texCoord.x, max(texCoord.y, 0.0)), 0.0))"), out);
+		// 다른 텍스처와 효과 함수 안의 읽기는 감싸지 않는다.
+		assertTrue(out.contains("vec4 normal = texture2D(normals, texCoord);"), out);
+	}
 }

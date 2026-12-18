@@ -17,6 +17,7 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -85,19 +86,33 @@ public final class SymbolMapper {
 	private static final Map<String, String> VERTEX_INPUTS = Map.of(
 		"Position", "gl_Vertex.xyz",
 		"UV0", "gl_MultiTexCoord0.xy",
-		"Color", "gl_Color");
+		"Color", "gl_Color",
+		// Iris VanillaTransformer와 VanillaCoreTransformer가 gl_Normal을 정점 법선 입력으로 바꾼다.
+		"Normal", "gl_Normal");
 
 	/**
 	 * 바닐라 UBO 멤버에 대응하는 셰이더팩 쪽 이름. Iris는 셰이더팩 원문의 {@code iris_} 이름 참조를 거부하므로
 	 * (TransformPatcher internalPrefixes) Iris가 직접 넣는 블록 멤버({@code iris_ProjMat} 등)는 쓸 수 없고,
-	 * Iris가 compat와 core 경로 모두에서 그 멤버로 바꾸는 이름을 쓴다. 의미가 같은 공개 이름이 없는 것(GameTime, ColorModulator, 안개)은 표에 없다.
+	 * Iris가 compat와 core 경로 모두에서 그 멤버로 바꾸는 이름을 쓴다. 안개 값은 공개 이름이 없어 표에 없다. GameTime과 ColorModulator는 근사 식으로 바꾼다.
 	 */
 	private static final Map<String, String> UNIFORMS = Map.of(
 		// Iris는 reversed depth를 되돌린 값을 준다. x, y, w 성분(원근 여부, 화면 비율)은 바닐라와 같고 깊이 성분만 다르다.
 		"ProjMat", "gl_ProjectionMatrix",
 		"ModelViewMat", "gl_ModelViewMatrix",
 		"TextureMat", "gl_TextureMatrix[0]",
-		"ScreenSize", "vec2(viewWidth, viewHeight)");
+		"ScreenSize", "vec2(viewWidth, viewHeight)",
+		// 바닐라 GameTime은 24000틱(1200초)마다 0에서 1로 돈다. frameTimeCounter는 3600초마다 0으로 돌아가므로 fract로 이어진다.
+		"GameTime", "fract(frameTimeCounter / 1200.0)",
+		// 셰이더팩용 공개 이름이 없다. 아이템과 엔티티는 대부분 흰색이므로 흰색으로 둔다.
+		"ColorModulator", "vec4(1.0)");
+
+	/** 셰이더팩 블록 텍스처 읽기를 감싸는 효과 함수의 매핑된 이름({@link Hook#FS_ALBEDO}) */
+	public static final String ALBEDO_FUNCTION = PREFIX + EffectExtractor.ALBEDO;
+
+	/** 바닐라 심볼을 셰이더팩 쪽 이름으로 바꿀 수 있는지 */
+	public static boolean isMapped(String name, boolean vertex) {
+		return UNIFORMS.containsKey(name) || ALBEDO_SAMPLER.equals(name) || vertex && VERTEX_INPUTS.containsKey(name);
+	}
 
 	/** 그림자 패스에서 {@code ProjMat} 대신 쓰는 카메라 투영. 셰이더팩에 선언이 없으면 주입기가 선언한다 */
 	public static final String SHADOW_PROJECTION = "gbufferProjection";
@@ -122,6 +137,7 @@ public final class SymbolMapper {
 		}
 		PACK_UNIFORMS.put("viewWidth", "float");
 		PACK_UNIFORMS.put("viewHeight", "float");
+		PACK_UNIFORMS.put("frameTimeCounter", "float");
 	}
 
 	/** {@link Hook#VS_CLIP} 효과가 만든 클립 좌표(바닐라 깊이 규약)와 바닐라 기본 클립 좌표를 담는 전역 */
@@ -185,8 +201,12 @@ public final class SymbolMapper {
 		}
 		List<String> unsupported = new ArrayList<>();
 		Set<String> declared = new LinkedHashSet<>();
-		declaredNames(effects.vertex(), "vertex", declared, unsupported);
-		declaredNames(effects.fragment(), "fragment", declared, unsupported);
+		Set<String> callables = new HashSet<>();
+		declaredNames(effects.vertex(), "vertex", declared, callables, unsupported);
+		declaredNames(effects.fragment(), "fragment", declared, callables, unsupported);
+		// 변수와 매개변수 이름은 호출 자리에 올 수 없다. 내장 함수와 이름이 같아도(예: 매개변수 textureSize) 호출은 바꾸지 않는다.
+		Set<String> variables = new HashSet<>(declared);
+		variables.removeAll(callables);
 
 		Map<String, String> vertexNames = new HashMap<>();
 		Map<String, String> fragmentNames = new HashMap<>();
@@ -203,15 +223,15 @@ public final class SymbolMapper {
 			}
 			varyings.add(new MappedVarying(name, varying.qualifiers(), varying.type(), varying.array()));
 		}
-		MappedStage vertex = stage(effects.vertex(), "vertex", true, vertexSampler, vertexNames, declared, unsupported, shadow,
+		MappedStage vertex = stage(effects.vertex(), "vertex", true, vertexSampler, vertexNames, variables, declared, unsupported, shadow,
 			zeroToOne);
-		MappedStage fragment = stage(effects.fragment(), "fragment", false, fragmentSampler, fragmentNames, declared,
+		MappedStage fragment = stage(effects.fragment(), "fragment", false, fragmentSampler, fragmentNames, variables, declared,
 			unsupported, shadow, zeroToOne);
 		return new Mapped(vertex, fragment, List.copyOf(varyings), List.copyOf(unsupported));
 	}
 
 	private static MappedStage stage(StageEffects stage, String label, boolean vertex, String sampler,
-									 Map<String, String> renames, Set<String> declared, List<String> unsupported,
+									 Map<String, String> renames, Set<String> variables, Set<String> declared, List<String> unsupported,
 									 boolean shadow, boolean zeroToOne) {
 		if (stage.isEmpty()) {
 			return MappedStage.EMPTY;
@@ -250,26 +270,26 @@ public final class SymbolMapper {
 		if (clip) {
 			globals.addAll(clipGlobals(zeroToOne));
 		}
-		stage.globals().forEach(text -> globals.add(rename(text, names)));
-		stage.prologue().forEach(text -> prologue.add(rename(text, names)));
+		stage.globals().forEach(text -> globals.add(rename(text, names, variables)));
+		stage.prologue().forEach(text -> prologue.add(rename(text, names, variables)));
 		if (clip) {
 			if (stage.clipDefault() == null) {
 				unsupported.add(label + ": clip effect without the vanilla clip expression");
 			} else {
-				prologue.add(CLIP_DEFAULT + " = " + rename(stage.clipDefault(), names) + ";");
+				prologue.add(CLIP_DEFAULT + " = " + rename(stage.clipDefault(), names, variables) + ";");
 				epilogue.add(CLIP_EPILOGUE);
 			}
 		}
 		Map<String, String> inputs = new LinkedHashMap<>();
 		stage.inputReplacements().forEach((input, value) -> {
-			String mapped = rename(value, names);
+			String mapped = rename(value, names, variables);
 			if (shadow && input.equals("Position")) {
 				// 셰이더팩은 그림자 시점 좌표를 기대하므로 되돌린 좌표를 다시 그림자 시점으로 보낸다.
 				mapped = "(shadowModelView * vec4(" + mapped + ", 1.0)).xyz";
 			}
 			inputs.put(input, mapped);
 		});
-		String uv = stage.uvReplacement() == null ? null : rename(stage.uvReplacement(), names);
+		String uv = stage.uvReplacement() == null ? null : rename(stage.uvReplacement(), names, variables);
 		return new MappedStage(List.copyOf(globals), List.copyOf(prologue), inputs, uv, stage.hooks(), usesSampler,
 			List.copyOf(epilogue));
 	}
@@ -277,7 +297,7 @@ public final class SymbolMapper {
 	/**
 	 * 효과가 선언한 이름을 모은다. 전역 선언 중 uniform, in, out, buffer는 새 자원이라 등록 없이 쓸 수 없으므로 미지원으로 남긴다.
 	 */
-	private static void declaredNames(StageEffects stage, String label, Set<String> declared,
+	private static void declaredNames(StageEffects stage, String label, Set<String> declared, Set<String> callables,
 									  List<String> unsupported) {
 		if (stage.isEmpty()) {
 			return;
@@ -304,6 +324,7 @@ public final class SymbolMapper {
 			String name = prototype.getName().getName();
 			if (!name.equals("si_prologue_")) {
 				declared.add(name);
+				callables.add(name);
 			}
 		}
 		for (FunctionParameter parameter : nodes(root, FunctionParameter.class)) {
@@ -317,6 +338,7 @@ public final class SymbolMapper {
 		for (StructSpecifier struct : nodes(root, StructSpecifier.class)) {
 			if (struct.getName() != null) {
 				declared.add(struct.getName().getName());
+				callables.add(struct.getName().getName());
 			}
 		}
 		for (StorageQualifier qualifier : nodes(root, StorageQualifier.class)) {
@@ -345,13 +367,21 @@ public final class SymbolMapper {
 
 	/** 식별자 단위로 이름을 바꾼다. 멤버 접근과 스위즐({@code .name})은 바꾸지 않는다. */
 	static String rename(String text, Map<String, String> names) {
+		return rename(text, names, Set.of());
+	}
+
+	/**
+	 * @param variables 호출 자리({@code name(})에서는 바꾸지 않는 이름(효과가 선언한 변수와 매개변수)
+	 */
+	static String rename(String text, Map<String, String> names, Set<String> variables) {
 		Matcher matcher = IDENTIFIER.matcher(text);
 		StringBuilder out = new StringBuilder();
 		List<int[]> structBodies = structBodies(text);
 		while (matcher.find()) {
 			String replacement = names.get(matcher.group());
 			if (replacement == null || afterDot(text, matcher.start())
-				|| isFieldDeclarator(text, matcher.start(), matcher.end(), structBodies)) {
+				|| isFieldDeclarator(text, matcher.start(), matcher.end(), structBodies)
+				|| variables.contains(matcher.group()) && beforeCall(text, matcher.end())) {
 				continue;
 			}
 			matcher.appendReplacement(out, Matcher.quoteReplacement(replacement));
@@ -381,6 +411,16 @@ public final class SymbolMapper {
 					next++;
 				}
 				return next < text.length() && (text.charAt(next) == ';' || text.charAt(next) == ',' || text.charAt(next) == '[');
+			}
+		}
+		return false;
+	}
+
+	private static boolean beforeCall(String text, int end) {
+		for (int i = end; i < text.length(); i++) {
+			char c = text.charAt(i);
+			if (!Character.isWhitespace(c)) {
+				return c == '(';
 			}
 		}
 		return false;

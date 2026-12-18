@@ -513,8 +513,8 @@ class EffectExtractorTest {
 		        color.rgb /= 255.0;
 		    }
 		    color *= texColor * ColorModulator;
-		    if (rgb.g == 254) {
-		        color.rgb = vec3(gl_FragCoord.x);
+		    if (texColor.a < 0.1) {
+		        discard;
 		    }
 		    return color;
 		}
@@ -545,7 +545,8 @@ class EffectExtractorTest {
 		assertTrue(block.contains("vec4 shaderinsertTint_color = data.color;"), block);
 		assertTrue(block.contains("case 250: shaderinsertTint_color.rgb = vec3(179.0f, 68.0f, 108.0f);"), block);
 		assertTrue(block.endsWith("shaderinsertTint = shaderinsertTint_color; }"), block);
-		assertFalse(block.contains("texColor") || block.contains("gl_FragCoord") || block.contains("data.uv"), block);
+		assertFalse(block.contains("texColor") || block.contains("data.uv"), block);
+		assertFalse(effects.fragment().hooks().contains(Hook.FS_ALBEDO), effects.fragment().hooks().toString());
 		assertTrue(vertex.globals().stream().anyMatch(global -> global.startsWith("struct Data")), vertex.globals().toString());
 	}
 
@@ -557,5 +558,47 @@ class EffectExtractorTest {
 		ProgramEffects effects = EffectExtractor.extract(TINT_VANILLA_VERTEX, TINT_PACK_VERTEX, TINT_VANILLA_FRAGMENT, fragment);
 
 		assertFalse(effects.vertex().inputReplacements().containsKey("Color"), effects.vertex().toString());
+	}
+
+	@Test
+	void colorEffectsAfterTheTextureMultiplyMoveToAnAlbedoFunction() throws Exception {
+		// 서버 팩 item: 텍스처를 곱한 뒤 시간과 화면 좌표로 색을 바꾸고, 바닐라 조명 varying을 곱한다.
+		String vertex = TINT_PACK_VERTEX
+			.replace("out vec2 uv;", "out vec2 uv;\nlayout(location = 2) out vec4 lightColor;\nuniform sampler2D Sampler2;\nlayout(location = 3) in ivec2 UV2;")
+			.replace("uv = UV0;", "uv = UV0;\n    lightColor = texelFetch(Sampler2, UV2 / 16, 0);");
+		String fragment = TINT_PACK_FRAGMENT
+			.replace("layout(location = 1) in vec2 uv;", """
+				layout(location = 1) in vec2 uv;
+				layout(location = 2) in vec4 lightColor;
+				layout(std140) uniform Globals { float GameTime; };""")
+			.replace("struct Data { vec4 color; vec2 uv; };", "struct Data { vec4 color; vec2 uv; vec4 lightColor; };")
+			.replace("    data.color = color;\n", "    data.color = color;\n    data.lightColor = lightColor;\n")
+			// 효과 바탕에 텍스처를 먼저 곱해도 틴트는 돌려주는 변수(color)다.
+			.replace("    color *= texColor * ColorModulator;", """
+				    vec4 background = vec4(1.0);
+				    background *= texColor * ColorModulator;
+				    color *= texColor * ColorModulator;""")
+			.replace("    if (texColor.a < 0.1) {", """
+				    color *= lightColor;
+				    if (rgb.g == 254) {
+				        color.rgb = background.rgb * vec3(fract(GameTime * 600.0 + gl_FragCoord.x));
+				    }
+				    if (texColor.a < 0.1) {""");
+
+		ProgramEffects effects = EffectExtractor.extract(TINT_VANILLA_VERTEX, vertex, TINT_VANILLA_FRAGMENT, fragment);
+
+		// 셰이더팩이 곱하는 정점 색은 흰색이고, 효과 함수가 원래 정점 색(varying)으로 색을 모두 만든다.
+		assertEquals("vec4(1.0)", effects.vertex().inputReplacements().get("Color"));
+		assertTrue(effects.vertex().prologue().contains("color = Color;"), effects.vertex().prologue().toString());
+		assertTrue(effects.fragment().hooks().contains(Hook.FS_ALBEDO), effects.fragment().hooks().toString());
+		String function = effects.fragment().globals().get(effects.fragment().globals().size() - 1);
+		assertTrue(function.startsWith("vec4 shaderinsertAlbedo(vec4 shaderinsertAlbedoInput) { vec4 texColor = texture(Sampler0, uv);"),
+			function);
+		assertTrue(function.contains("GameTime * 600.0") && function.endsWith("return color; }"), function);
+		assertTrue(function.contains("background *= texColor * ColorModulator;"), function);
+		// 읽지 않는 필드 대입과 셰이더팩이 만들 수 없는 조명 varying은 뺀다.
+		assertFalse(function.contains("lightColor") || function.contains("data.uv"), function);
+		assertEquals(List.of("color", "uv"), effects.varyings().stream().map(Varying::vertexName).sorted().toList());
+		assertTrue(effects.fragment().externals().contains("GameTime"), effects.fragment().externals().toString());
 	}
 }
