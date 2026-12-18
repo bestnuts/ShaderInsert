@@ -333,6 +333,14 @@ public final class EffectExtractor {
 			List<Stmt> kept = clipStatement == null
 				? slice(packVertex.main, anchors, Set.of(), neededVaryings, excluded)
 				: slice(packVertex.main, anchors, Set.of(clipStatement), neededVaryings, excluded, packVertex);
+			if (clipStatement != null && !readsUniform(kept)) {
+				// 카메라 행렬을 읽지 않는 클립 좌표는 화면에 고정된 도형이다(서버 팩 sky.vsh의 전체 화면 원판). 리소스팩 자신의
+				// 프래그먼트가 픽셀마다 그리기 위한 것이라 셰이더팩에서는 정점 보간 값이 어긋나기만 한다.
+				dropped.add("vertex: screen-fixed clip position that reads no uniform: " + clipStatement.text);
+				clipStatement = null;
+				clipDefault = null;
+				kept = slice(packVertex.main, anchors, Set.of(), neededVaryings, excluded);
+			}
 			if (clipStatement != null) {
 				// 텍스처 좌표를 받는 출력을 클립 계산이 바꾸면(waypoint가 그림 칸으로 옮김) 셰이더팩도 그 좌표를 읽게 한다.
 				for (Stmt statement : kept) {
@@ -344,6 +352,14 @@ public final class EffectExtractor {
 			}
 			reportUnused("vertex", alignment.added, kept, excluded, packVertex);
 			return new Kept(kept, replacements, null, EnumSet.noneOf(Hook.class), clipDefault);
+		}
+
+		/** 문장들이 (부르는 전역 함수를 거쳐) uniform을 하나라도 읽는지 */
+		private boolean readsUniform(List<Stmt> statements) {
+			Set<String> reads = new HashSet<>();
+			statements.forEach(statement -> reads.addAll(statement.reads));
+			Set<String> used = withGlobals(packVertex, reads).used();
+			return !intersect(used, packVertex.uniforms).isEmpty() || !intersect(used, vanillaVertex.uniforms).isEmpty();
 		}
 
 		/**

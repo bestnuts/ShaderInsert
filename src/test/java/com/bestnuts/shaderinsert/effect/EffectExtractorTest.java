@@ -396,9 +396,10 @@ class EffectExtractorTest {
 	void vanillaClipSymbolsTheResourcePackDoesNotDeclareAreStillExternals() throws Exception {
 		String pack = """
 			#version 330
+			layout(std140) uniform Globals { vec2 ScreenSize; };
 			layout(location = 0) in vec3 Position;
 			void main() {
-			    vec2 ring = dot(Position.xz, Position.xz) > 0.0 ? normalize(Position.xz) * 4.0 : vec2(0.0);
+			    vec2 ring = dot(Position.xz, Position.xz) > 0.0 ? normalize(Position.xz) * ScreenSize.y / ScreenSize.x : vec2(0.0);
 			    gl_Position = vec4(ring, 0.5, 1.0);
 			}
 			""";
@@ -422,7 +423,42 @@ class EffectExtractorTest {
 		StageEffects vertex = EffectExtractor.extract(vanilla, pack, fragment, fragment).vertex();
 
 		assertTrue(vertex.hooks().contains(Hook.VS_CLIP), vertex.hooks().toString());
-		assertEquals(Set.of("Position", "ProjMat", "ModelViewMat"), vertex.externals());
+		assertEquals(Set.of("Position", "ScreenSize", "ProjMat", "ModelViewMat"), vertex.externals());
+	}
+
+	@Test
+	void screenFixedClipPositionThatReadsNoUniformIsDropped() throws Exception {
+		// 서버 팩 sky.vsh: 하늘 원판을 화면 고정 도형으로 펴고 sky.fsh가 픽셀마다 오로라를 그린다.
+		String pack = """
+			#version 330
+			layout(location = 0) in vec3 Position;
+			void main() {
+			    vec2 ring = dot(Position.xz, Position.xz) > 0.0 ? normalize(Position.xz) * 4.0 : vec2(0.0);
+			    gl_Position = vec4(ring, 0.5, 1.0);
+			}
+			""";
+		String vanilla = """
+			#version 330
+			layout(std140) uniform Projection { mat4 ProjMat; };
+			layout(std140) uniform DynamicTransforms { mat4 ModelViewMat; vec4 ColorModulator; };
+			layout(location = 0) in vec3 Position;
+			void main() {
+			    gl_Position = ProjMat * ModelViewMat * vec4(Position, 1.0);
+			}
+			""";
+		String fragment = """
+			#version 330
+			layout(location = 0) out vec4 fragColor;
+			void main() {
+			    fragColor = vec4(1.0);
+			}
+			""";
+
+		ProgramEffects effects = EffectExtractor.extract(vanilla, pack, fragment, fragment);
+
+		assertTrue(effects.isEmpty(), effects.toString());
+		assertTrue(effects.dropped().stream().anyMatch(note -> note.contains("screen-fixed clip position")),
+			effects.dropped().toString());
 	}
 
 	private static final String TINT_VANILLA_VERTEX = """
