@@ -283,6 +283,8 @@ public final class VariantManager {
 			ShaderInsertClient.LOGGER.info("[{}] injecting {} ({}){}", id, shadow ? mapped.vertex().hooks()
 				: outcome.effects().hooks(), shadow ? "shadow: vertex only" : "vertex + fragment",
 				notes.isEmpty() ? "" : " " + notes);
+			PocConfig.dumpSourcesIfRequested(pipeline, source.getName() + (shadow ? "_shadow" : ""), newVertex.source(),
+				newFragment == null ? null : newFragment.source());
 			return ProgramSourceInvoker.shaderinsert$new(
 				source.getName(),
 				PocConfig.breakCompileIfRequested(pipeline, newVertex.source()),

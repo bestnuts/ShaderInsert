@@ -3,6 +3,7 @@ package com.bestnuts.shaderinsert.poc;
 import com.bestnuts.shaderinsert.ShaderInsertClient;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
 import net.fabricmc.loader.api.FabricLoader;
+import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.io.Reader;
@@ -38,6 +39,7 @@ public final class PocConfig {
 	private static final String KEY_PROBE = "probe";
 	private static final String KEY_INJECT = "inject";
 	private static final String KEY_BREAK_COMPILE = "breakCompile";
+	private static final String KEY_DUMP_SOURCES = "dumpSources";
 	private static final String ALL = "*";
 	private static final Pattern OIT_PREFIX = Pattern.compile("^oit_[a-z0-9]+_");
 
@@ -56,6 +58,12 @@ public final class PocConfig {
 
 	/** 변형 버텍스 셰이더를 일부러 컴파일되지 않게 만들 파이프라인(이름 마지막 부분). 실패 걸러내기 확인용 */
 	private static final List<String> BREAK_COMPILE = Arrays.stream(value(KEY_BREAK_COMPILE, "").split(","))
+		.map(String::trim)
+		.filter(s -> !s.isEmpty())
+		.toList();
+
+	/** 변형 소스를 파일로 남길 파이프라인(이름 마지막 부분). 인게임에서 만든 소스를 그대로 확인할 때 쓴다 */
+	private static final List<String> DUMP_SOURCES = Arrays.stream(value(KEY_DUMP_SOURCES, "").split(","))
 		.map(String::trim)
 		.filter(s -> !s.isEmpty())
 		.toList();
@@ -96,6 +104,25 @@ public final class PocConfig {
 		}
 		ShaderInsertClient.LOGGER.warn("[poc] breaking the vertex shader of {} on purpose (breakCompile)", pipeline.getLocation());
 		return vertexSource + "\nfloat si_poc_break = si_poc_undeclared_identifier;\n";
+	}
+
+	/** {@code dumpSources}에 든 파이프라인이면 변형 소스를 게임 폴더 {@code shaderinsert-dump/}에 쓴다. */
+	public static void dumpSourcesIfRequested(RenderPipeline pipeline, String name, String vertex, @Nullable String fragment) {
+		String path = pipeline.getLocation().getPath();
+		if (!DUMP_SOURCES.contains(path.substring(path.lastIndexOf('/') + 1))) {
+			return;
+		}
+		Path directory = FabricLoader.getInstance().getGameDir().resolve("shaderinsert-dump");
+		try {
+			Files.createDirectories(directory);
+			Files.writeString(directory.resolve(name + ".vsh"), vertex, StandardCharsets.UTF_8);
+			if (fragment != null) {
+				Files.writeString(directory.resolve(name + ".fsh"), fragment, StandardCharsets.UTF_8);
+			}
+			ShaderInsertClient.LOGGER.info("[poc] dumped variant sources of {} to {}", pipeline.getLocation(), directory.resolve(name));
+		} catch (IOException e) {
+			ShaderInsertClient.LOGGER.warn("[poc] could not dump variant sources of {}", pipeline.getLocation(), e);
+		}
 	}
 
 	private static String value(String key, String fallback) {
@@ -142,6 +169,8 @@ public final class PocConfig {
 				# Pipelines whose variant vertex shader is broken on purpose (last segment, comma separated) to check that
 				# a variant that fails to compile is dropped and the shaderpack stays on. Leave empty normally.
 				breakCompile=
+				# Pipelines whose variant sources are written to shaderinsert-dump/ in the game folder (last segment, comma separated).
+				dumpSources=
 				""");
 		}
 	}
