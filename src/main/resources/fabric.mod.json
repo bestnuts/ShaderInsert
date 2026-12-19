@@ -6,7 +6,9 @@
   "description": "Fuses resource-pack core shader effects into the active Iris shaderpack programs (single pass).",
   "authors": ["bestnuts"],
   "contact": {
-    "sources": "https://github.com/bestnuts/ShaderInsert"
+    "homepage": "https://github.com/bestnuts/ShaderInsert",
+    "sources": "https://github.com/bestnuts/ShaderInsert",
+    "issues": "https://github.com/bestnuts/ShaderInsert/issues"
   },
   "environment": "client",
   "entrypoints": {
