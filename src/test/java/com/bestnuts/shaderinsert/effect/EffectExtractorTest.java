@@ -344,7 +344,10 @@ class EffectExtractorTest {
 			}
 			""";
 
-		ProgramEffects effects = EffectExtractor.extract(GUI_VANILLA_VERTEX, packVertex, GUI_VANILLA_FRAGMENT, GUI_PACK_FRAGMENT);
+		ProgramEffects whole = EffectExtractor.extract(GUI_VANILLA_VERTEX, packVertex, GUI_VANILLA_FRAGMENT, GUI_PACK_FRAGMENT);
+		// 일찍 돌아가는 버텍스라 프로그램 전체를 덮어쓰기로 옮긴다. 그림자와 매핑 실패 때 쓰는 보통 분석은 그대로다.
+		assertTrue(whole.hooks().contains(Hook.FS_OVERRIDE), whole.toString());
+		ProgramEffects effects = whole.withoutClip();
 
 		assertTrue(effects.fragment().isEmpty(), effects.fragment().toString());
 		assertTrue(effects.varyings().isEmpty(), effects.varyings().toString());

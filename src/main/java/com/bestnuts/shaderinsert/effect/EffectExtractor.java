@@ -77,7 +77,8 @@ import java.util.stream.Collectors;
  *     <li>hook이 읽는 값에서 거꾸로 따라가며(backward slice) 필요한 문장만 남긴다. 효과 코드가 읽는 varying은 버텍스 쪽에서도
  *     같은 방식으로 따라간다.</li>
  *     <li>분류하지 못한 차이는 주입하지 않고 {@link ProgramEffects#unclassified()}에 남긴다. 색을 덮어쓰고 바로 return하는
- *     프래그먼트 코드는 디퍼드 셰이더팩으로 옮길 수 없어 자동 분류하지 않는다.</li>
+ *     프래그먼트 코드는 그대로 옮기지 않는다. 버텍스 {@code main()}이 일찍 돌아가는 프로그램은 두 {@code main()}을 통째로
+ *     옮겨 표시된 픽셀의 albedo만 바꾼다({@link Hook#VS_OVERRIDE}).</li>
  * </ol>
  * 게임 클래스에 의존하지 않는다. glsl-transformer는 Iris가 번들한 것을 쓴다.
  */
@@ -139,12 +140,241 @@ public final class EffectExtractor {
 			unit.analyze();
 		}
 		ProgramEffects effects = new Analysis(vv, pv, vf, pf, folded, true).run();
-		if (effects.vertex().hooks().contains(Hook.VS_CLIP)) {
+		ProgramEffects base = effects.vertex().hooks().contains(Hook.VS_CLIP)
 			// 그림자 패스와 클립 효과를 매핑할 수 없는 경우에 쓸 효과. 클립 계산 없이 다시 뽑는다.
-			return effects.withWithoutClip(new Analysis(vv, pv, vf, pf, folded, false).run());
+			? new Analysis(vv, pv, vf, pf, folded, false).run() : null;
+		if (hasEarlyReturn(pv) && effects.fragment().isEmpty()) {
+			List<String> reasons = new ArrayList<>();
+			ProgramEffects override = WholeOverride.build(vv, pv, pf, base == null ? effects : base, reasons);
+			if (override != null) {
+				return override;
+			}
+			List<String> unclassified = new ArrayList<>(effects.unclassified());
+			reasons.forEach(reason -> unclassified.add("override left out: " + reason));
+			effects = new ProgramEffects(effects.vertex(), effects.fragment(), effects.varyings(), List.copyOf(unclassified),
+				effects.dropped());
 		}
-		return effects;
+		return base == null ? effects : effects.withWithoutClip(base);
 	}
+
+	/** 리소스팩 버텍스 {@code main()}에 일찍 돌아가는 최상위 문장이 있는지(비운 GUI 분기 제외) */
+	private static boolean hasEarlyReturn(Unit vertex) {
+		return vertex.main.stream().anyMatch(statement -> statement.returns && statement.deadBranch == null);
+	}
+
+	/**
+	 * {@link Hook#VS_OVERRIDE}와 {@link Hook#FS_OVERRIDE}: 리소스팩 버텍스와 프래그먼트 {@code main()}을 통째로 함수로 옮긴다.
+	 * <p>
+	 * 버텍스 {@code main()}의 {@code return;}마다 덮어쓰기 표시를 켠다. 셰이더팩은 표시가 켜진 정점의 색을 흰색으로 받고,
+	 * 그 픽셀의 텍스처 값 대신 리소스팩 프래그먼트 {@code main()}이 만든 색을 albedo로 쓴다. 클립 좌표는 {@link Hook#VS_CLIP}처럼
+	 * 바닐라 기본 식과 다를 때만 덮어쓴다(쿼드 확장, 숨김, 화면 고정 판). 바닐라 라이트맵은 흰색, 안개는 끈다(SymbolMapper).
+	 * 조명과 안개는 셰이더팩이 하기 때문이다.
+	 */
+	private static final class WholeOverride {
+		/** 덮어쓰기 표시 varying. 정점에서 일찍 돌아갔으면 1 */
+		static final String FLAG = "shaderinsertOverride";
+		private static final String VERTEX_MAIN = "shaderinsertVertexMain";
+		private static final String FRAGMENT_MAIN = "shaderinsertFragmentMain";
+		private static final String FRAGMENT_DONE = "shaderinsertFragmentDone";
+		private static final String INPUT = "shaderinsertOverrideInput";
+		private static final Pattern RETURN_VOID = Pattern.compile("\\breturn\\s*;");
+		/** 바닐라 라이트맵 읽기. 조명은 셰이더팩이 하므로 흰색으로 둔다 */
+		private static final Pattern LIGHTMAP = Pattern.compile("\\bsample_lightmap\\s*\\(\\s*Sampler2\\s*,\\s*UV2\\s*\\)");
+		/** 바닐라 안개 함수(fog.glsl). 안개는 셰이더팩이 한다 */
+		private static final String FOG = "apply_fog";
+
+		private WholeOverride() {
+		}
+
+		/** 옮길 수 없으면 null이고 이유를 {@code reasons}에 남긴다 */
+		static @Nullable ProgramEffects build(Unit vanillaVertex, Unit packVertex, Unit packFragment, ProgramEffects base,
+											  List<String> reasons) {
+			String clipDefault = vanillaClip(vanillaVertex);
+			if (clipDefault == null) {
+				reasons.add("vanilla vertex has no single gl_Position assignment");
+				return null;
+			}
+			// 정사영 검사와 AND로 묶인 식은 월드 패스에서 거짓이다(GUI 전용 계산을 옮기지 않는다).
+			packVertex.foldOrthographicConjunctions();
+			packFragment.foldOrthographicConjunctions();
+			String vertexBody = neutral(ASTPrinter.printCompact(packVertex.body).strip());
+			vertexBody = RETURN_VOID.matcher(vertexBody).replaceAll(Matcher.quoteReplacement("{ " + FLAG + " = 1.0; return; }"));
+			String fragmentBody = neutral(ASTPrinter.printCompact(packFragment.body).strip());
+			Code vertex = Code.of(packVertex, vertexBody);
+			Code fragment = Code.of(packFragment, fragmentBody);
+
+			Io color = null;
+			List<String> fragmentDeclarations = new ArrayList<>();
+			for (Io output : packFragment.outputs.values()) {
+				if (!fragment.used().contains(output.name)) {
+					continue;
+				}
+				fragmentDeclarations.add(output.type + " " + output.name + output.array + ";");
+				if (color == null || Integer.valueOf(0).equals(output.location)) {
+					color = output;
+				}
+			}
+			if (color == null || !color.type.equals("vec4") || !color.array.isEmpty()) {
+				reasons.add("fragment writes no single vec4 color output");
+				return null;
+			}
+			List<Varying> varyings = new ArrayList<>();
+			Set<String> linked = new HashSet<>();
+			for (String name : intersect(fragment.used(), packFragment.inputs.keySet())) {
+				Io in = packFragment.inputs.get(name);
+				Io out = packVertex.findOutput(in);
+				if (out == null || !vertex.used().contains(out.name) || !linked.add(out.name)) {
+					reasons.add("fragment input " + name + " is not written by the moved vertex code");
+					return null;
+				}
+				varyings.add(new Varying(out.name, in.name, out.qualifiers, out.type, out.array, true));
+			}
+			varyings.add(new Varying(FLAG, FLAG, "flat", "float", "", true));
+			List<String> vertexDeclarations = new ArrayList<>();
+			for (Io output : packVertex.outputs.values()) {
+				if (vertex.used().contains(output.name) && !linked.contains(output.name)) {
+					vertexDeclarations.add(output.type + " " + output.name + output.array + ";");
+				}
+			}
+
+			List<String> vertexGlobals = new ArrayList<>(vertexDeclarations);
+			vertexGlobals.addAll(vertex.globals());
+			vertexGlobals.add("void " + VERTEX_MAIN + "() " + vertexBody);
+			Set<String> vertexExternals = new LinkedHashSet<>();
+			for (String name : vertex.used()) {
+				if (packVertex.uniforms.contains(name) || packVertex.inputs.containsKey(name)) {
+					vertexExternals.add(name);
+				}
+			}
+			for (String name : tokens(clipDefault)) {
+				if (vanillaVertex.uniforms.contains(name) || vanillaVertex.inputs.containsKey(name)) {
+					vertexExternals.add(name);
+				}
+			}
+			vertexExternals.add(VERTEX_COLOR);
+			StageEffects vertexStage = new StageEffects(List.copyOf(vertexGlobals),
+				List.of(FLAG + " = 0.0;", VERTEX_MAIN + "();"),
+				Map.of(VERTEX_COLOR, "(" + FLAG + " > 0.5 ? vec4(1.0) : " + VERTEX_COLOR + ")"), null,
+				Set.copyOf(vertexExternals),
+				Set.copyOf(EnumSet.of(Hook.VS_INPUT, Hook.VS_VARYING, Hook.VS_CLIP, Hook.VS_OVERRIDE)), clipDefault);
+
+			List<String> fragmentGlobals = new ArrayList<>(fragmentDeclarations);
+			fragmentGlobals.add("bool " + FRAGMENT_DONE + ";");
+			fragmentGlobals.addAll(fragment.globals());
+			fragmentGlobals.add("void " + FRAGMENT_MAIN + "() " + fragmentBody);
+			fragmentGlobals.add("vec4 " + OVERRIDE_ALBEDO + "(vec4 " + INPUT + ") { if (" + FLAG + " < 0.5) { return " + INPUT
+				+ "; } if (!" + FRAGMENT_DONE + ") { " + FRAGMENT_DONE + " = true; " + color.name + " = vec4(0.0); "
+				+ FRAGMENT_MAIN + "(); } return " + color.name + "; }");
+			Set<String> fragmentExternals = new LinkedHashSet<>(intersect(fragment.used(), packFragment.uniforms));
+			StageEffects fragmentStage = new StageEffects(List.copyOf(fragmentGlobals), List.of(FRAGMENT_DONE + " = false;"),
+				Map.of(), null, Set.copyOf(fragmentExternals), Set.of(Hook.FS_OVERRIDE));
+
+			return new ProgramEffects(vertexStage, fragmentStage, List.copyOf(varyings), base.unclassified(), base.dropped(),
+				base);
+		}
+
+		/**
+		 * 셰이더팩이 대신하는 바닐라 계산을 지운다. 라이트맵 읽기는 흰색으로, {@code apply_fog(색, ...)}은 색 그대로 둔다.
+		 * 안개 거리 varying과 안개 uniform을 넘기지 않아도 되게 한다.
+		 */
+		static String neutral(String text) {
+			if (text.contains("sample_lightmap")) {
+				text = LIGHTMAP.matcher(text).replaceAll("vec4(1.0)");
+			}
+			return text.contains(FOG) ? firstArgumentOnly(text, FOG) : text;
+		}
+
+		/** {@code function(a, b, ...)} 호출을 {@code (a)}로 바꾼다. 같은 이름의 함수 정의는 그대로 둔다 */
+		private static String firstArgumentOnly(String text, String function) {
+			Matcher matcher = Pattern.compile("(?<![\\w.])" + Pattern.quote(function) + "\\s*\\(").matcher(text);
+			StringBuilder out = new StringBuilder();
+			int position = 0;
+			while (matcher.find(position)) {
+				int open = matcher.end();
+				int comma = -1;
+				int close = -1;
+				int depth = 0;
+				for (int i = open; i < text.length() && close < 0; i++) {
+					char c = text.charAt(i);
+					if (c == '(' || c == '[') {
+						depth++;
+					} else if ((c == ')' || c == ']') && depth > 0) {
+						depth--;
+					} else if (c == ')') {
+						close = i;
+					} else if (c == ',' && depth == 0 && comma < 0) {
+						comma = i;
+					}
+				}
+				String before = text.substring(0, matcher.start()).stripTrailing();
+				boolean definition = before.endsWith("vec4");
+				if (close < 0 || comma < 0 || definition) {
+					out.append(text, position, open);
+					position = open;
+					continue;
+				}
+				out.append(text, position, matcher.start()).append('(').append(text, open, comma).append(')');
+				position = close + 1;
+			}
+			out.append(text, position, text.length());
+			return out.toString();
+		}
+
+		/** 옮길 코드가 부르는 전역(함수, 상수, 구조체, 원형)을 고정점까지 모은 것. 전역 원문에도 {@link #neutral}을 적용한다 */
+		private record Code(Set<String> used, List<String> globals) {
+			static Code of(Unit pack, String body) {
+				Set<String> used = new HashSet<>(identifiers(body));
+				Map<Global, String> texts = new LinkedHashMap<>();
+				Map<Global, Set<String>> reads = new HashMap<>();
+				boolean changed = true;
+				while (changed) {
+					changed = false;
+					for (Global global : pack.globals.values()) {
+						if (global.kind != Kind.CODE || texts.containsKey(global) || intersect(global.defines, used).isEmpty()) {
+							continue;
+						}
+						String text = neutral(global.text);
+						texts.put(global, text);
+						used.addAll(reads.computeIfAbsent(global, g -> text.equals(g.text) ? g.identifiers() : identifiers(text)));
+						changed = true;
+					}
+				}
+				List<String> globals = new ArrayList<>();
+				for (Global global : pack.globals.values()) {
+					String text = texts.get(global);
+					if (text != null) {
+						globals.add(text);
+					}
+				}
+				return new Code(used, globals);
+			}
+		}
+
+		/** 멤버 접근이 아닌 식별자 */
+		private static Set<String> identifiers(String text) {
+			List<String> tokens = tokens(text);
+			Set<String> out = new HashSet<>();
+			for (int i = 0; i < tokens.size(); i++) {
+				if (isIdentifier(tokens.get(i)) && (i == 0 || !tokens.get(i - 1).equals("."))) {
+					out.add(tokens.get(i));
+				}
+			}
+			return out;
+		}
+
+		/** 바닐라가 {@code gl_Position}에 넣는 식. 없으면 null */
+		private static @Nullable String vanillaClip(Unit vanillaVertex) {
+			List<Stmt> writers = vanillaVertex.main.stream().filter(statement -> statement.writes.contains(CLIP)).toList();
+			if (writers.size() != 1 || !writers.get(0).text.startsWith(CLIP + " = ") || !writers.get(0).text.endsWith(";")) {
+				return null;
+			}
+			String text = writers.get(0).text;
+			return text.substring(CLIP.length() + 3, text.length() - 1).strip();
+		}
+	}
+
+	/** 덮어쓰기 표시가 켜진 픽셀의 셰이더팩 텍스처 값을 리소스팩 색으로 바꾸는 함수 이름. SymbolMapper가 {@code si_} 접두사를 붙인다 */
+	static final String OVERRIDE_ALBEDO = "shaderinsertOverrideAlbedo";
 
 	private static final class Analysis {
 		private final Unit vanillaVertex, packVertex, vanillaFragment, packFragment;
@@ -1419,8 +1649,10 @@ public final class EffectExtractor {
 				return;
 			}
 			var inner = external.getDeclaration();
-			if (inner instanceof FunctionDeclaration) {
-				put(new Global("prototype " + String.join(" ", tokens(text)), Kind.CODE, Set.of(), text));
+			if (inner instanceof FunctionDeclaration prototype) {
+				// 원형도 그 함수 이름을 정의하는 것으로 본다. 함께 옮겨야 정의보다 앞선 호출이 컴파일된다.
+				put(new Global("prototype " + String.join(" ", tokens(text)), Kind.CODE,
+					Set.of(prototype.getFunctionPrototype().getName().getName()), text));
 			} else if (inner instanceof InterfaceBlockDeclaration block) {
 				String qualifier = ASTPrinter.printCompact(block.getTypeQualifier());
 				Set<String> members = new LinkedHashSet<>();
@@ -1495,6 +1727,23 @@ public final class EffectExtractor {
 				}
 			}
 			return false;
+		}
+
+		/**
+		 * {@code main()} 안에서 정사영 검사가 AND 항으로 들어간 식을 {@code false}로 바꾼다({@code bool live = ProjMat[2][3] == 0.0 && f();}).
+		 * 분석을 마친 뒤 {@link WholeOverride}가 본문을 통째로 옮기기 전에만 부른다.
+		 */
+		void foldOrthographicConjunctions() {
+			Root root = body.getRoot();
+			for (int pass = 0; pass < 256; pass++) {
+				BooleanAndExpression and = descendants(body, BooleanAndExpression.class).stream()
+					.filter(this::isOrthographic)
+					.findFirst().orElse(null);
+				if (and == null) {
+					break;
+				}
+				and.replaceByAndDelete(parser.parseExpression(root, "(false)"));
+			}
 		}
 
 		@Nullable Io findOutput(Io input) {

@@ -86,6 +86,9 @@
     `preparePipelines` 직후에 둔 확인은 실패한 변형을 잡지 못했습니다(이유는 확인하지 못함).
   - 26차: 확인 지점을 백엔드 `finishCompilation` 맨 앞으로 옮긴 뒤, 변형 프로그램 32개를 먼저 확인해 `sky_basic__si_sky_disc`만 버리고
     셰이더팩은 유지됨(로그). 이후 오류 없음.
+- 2026-12-19 인게임 34차 실행(Vulkan, Lux, 서버 입장): 통째 덮어쓰기 첫 실행. `text_world` 계열 6개 파이프라인이 `VS_OVERRIDE`, `FS_OVERRIDE`로
+  분류되고 매핑 미지원 0개, TEXT, TEXT_BE, HAND_TEXT, TEXT_INTENSITY 계열에 주입됨. 변형 123개, 확인 802개 중 컴파일 실패 0개(로그).
+  새 varying이 가장 많은 see-through(25개)도 컴파일됨. **폭죽 판이 그려지고 waypoint 옆 대체 글자가 사라졌으며 나머지 글자도 정상으로 보임(사람이 확인)**.
 - 2026-12-18 인게임 33차 실행(OpenGL 3.3, Lux, 서버 입장): 변형 114개(27개 파이프라인, 47개 컴파일), 컴파일 실패 0개(로그).
   **OpenGL에서도 색이 흐르는 치장품 효과가 나오고, chrome 효과도 잘 나옴(사람이 확인)**.
 - 2026-12-18 인게임 30~32차 실행(Vulkan, Lux, 서버 입장): 30차는 서버 팩 갱신으로 item 틴트 추출이 포기되어 화면이 그대로였고,
@@ -167,9 +170,10 @@
 | 큰 함수 본문 생략 (`LargeFunctions`) | 인게임 확인(20차, Vulkan + BSL): 텍스트 화면 정상(사람이 확인). 효과 추출 2767ms에서 1270ms, `text_world` 조합 520ms에서 198ms. 35개 분류 결과(hook, 미분류, 버림 수)가 19차와 같음. 자동 검증(단위 테스트 3개), 서버 팩 8개 조합 오프라인 결과 동일 | OpenGL 확인 |
 | 심볼 매핑 (`SymbolMapper`) | 구현됨. 자동 검증(단위 테스트 3개), 실제 서버 팩 효과 오프라인 확인(entity, item, text 매핑됨, `position_tex_color`는 `Color` 미지원). `[effects]` 로그에 `mapping=` 결과를 남김(주입에는 아직 쓰지 않음). 인게임 로그 확인(13차): hook이 있는 27개 중 26개 `mapping=ok`, `end_sky`만 `Color` 미지원 | 주입 후 컴파일과 화면 확인 |
 | `Color` 매핑 (`gl_Color`) | 구현됨. 자동 검증(단위 테스트). 21차에서 `end_sky` 변형이 `guiPosition` 미선언으로 컴파일 실패(Iris 원본으로 대체). 전역 함수 안에서 읽는 varying을 넘기지 않던 추출기 문제라 고침(오프라인에서 `guiPosition`, `exitButton` 전달 확인) | 인게임 확인(`end_sky` 컴파일, 엔드 하늘 화면) |
-| `VS_CLIP` hook (waypoint 마커) | 인게임 확인(23차 Vulkan, 24차 OpenGL, BSL): waypoint 마커가 보이고 OpenGL 화면도 정상(사람이 확인). 컴파일 오류 없음, `sky_disc`와 `item` 변형 교체 확인(로그). 자동 검증(단위 테스트 4개) | 화면 밖 방향 가장자리 표시는 29차 Lux에서도 확인(사람이 확인). `end_sky`. 서버가 셰이더팩 사용자용으로 보내는 대체 글자(text 셰이더가 원래 숨김)가 마커와 함께 보임(사람이 확인, text의 월드 경로 early return 분류가 필요) |
+| `VS_CLIP` hook (waypoint 마커) | 인게임 확인(23차 Vulkan, 24차 OpenGL, BSL): waypoint 마커가 보이고 OpenGL 화면도 정상(사람이 확인). 컴파일 오류 없음, `sky_disc`와 `item` 변형 교체 확인(로그). 자동 검증(단위 테스트 4개) | 화면 밖 방향 가장자리 표시는 29차 Lux에서도 확인(사람이 확인). `end_sky`. 서버가 셰이더팩 사용자용으로 보내는 대체 글자(text 셰이더가 원래 숨김)가 마커와 함께 보이던 문제는 통째 덮어쓰기로 해결(34차, 사람이 확인) |
 | 정점 색 틴트 이동 (item 팔레트 색) | 구현됨. 자동 검증(단위 테스트 4개), 실제 서버 팩 `item` 오프라인 확인(팔레트 66개 분기가 버텍스 `Color` 교체로 옮겨지고 BSL 변형 소스 파싱 통과). 텍스처를 곱한 뒤의 애니메이션 효과는 `FS_ALBEDO`가 맡음 | 인게임 확인(29차 Vulkan, Lux): 치장품 염색(팔레트 색)이 월드에서도 나옴(사람이 확인), 컴파일 실패 0개(로그). 색이 흐르는 애니메이션 효과는 아래 `FS_ALBEDO` 행 |
 | 텍스처 뒤 색 효과 `FS_ALBEDO` (item 애니메이션) | 구현됨. 자동 검증(단위 테스트), 실제 서버 팩 `item` 오프라인 확인(효과 함수 추출, 조명 varying 문장 제외, BSL 변형 소스 파싱 통과). `GameTime`은 `frameTimeCounter`, `ColorModulator`는 흰색으로 근사. 30차: 서버 팩 갱신(효과 바탕 `background`에 텍스처를 먼저 곱함, `data.normal` 추가)으로 틴트를 `background`로 잘못 골라 염색과 효과가 모두 추출되지 않았다. 반환 변수를 틴트로 정하고 `Normal`을 `gl_Normal`로 매핑해 새 팩에서 다시 오프라인 확인(효과 함수 추출, BSL 변형 소스 파싱 통과). 31차(Vulkan, Lux): 주입은 됐지만 효과 함수 매개변수 `textureSize` 때문에 버텍스의 내장 `textureSize` 호출까지 `si_textureSize`로 바뀌어 item 변형이 컴파일 실패로 걸러졌다(화면은 Iris 원본). 호출 자리에서는 변수 이름을 바꾸지 않게 고쳤다. | 인게임 확인(32차 Vulkan, 33차 OpenGL 3.3, Lux): 색이 흐르는 치장품 효과와 chrome 효과가 월드에서 나옴(사람이 확인), 변형 114개 중 컴파일 실패 0개(로그). 발광과 블룸 효과는 지금은 필요 없어 확인하지 않음 |
+| 통째 덮어쓰기 `VS_OVERRIDE`, `FS_OVERRIDE` (text 글자 효과) | 구현됨. 자동 검증(단위 테스트 4개), 실제 서버 팩 `text`의 world, see-through, grayscale 조합 오프라인 확인(덮어쓰기 hook 분류, 매핑 미지원 0개, Lux text 변형 소스 파싱 통과, 새 varying world 21개, see-through 25개, grayscale 18개). entity, item, `end_sky` 추출 결과는 바뀌지 않음(오프라인). 리소스팩 버텍스와 프래그먼트 `main()`을 통째로 옮겨, 일찍 돌아간 정점(Spheya 글자 효과, 폭죽 판, 대체 글자)만 클립 좌표와 albedo를 리소스팩 결과로 바꾼다. 라이트맵은 흰색, 안개는 끔 | 인게임 확인(34차 Vulkan, Lux): 폭죽 판이 그려지고 waypoint 옆 대체 글자가 사라짐, 나머지 글자도 정상으로 보임(사람이 확인). text_world 계열 6개 파이프라인 주입, 변형 123개 중 컴파일 실패 0개(로그). OpenGL 확인 대기 |
 | 문제 보고용 한 줄 요약 로그 (`[report]`) | 구현됨. 셰이더팩을 불러온 뒤 첫 컴파일 확인에서 모드, Minecraft, Iris 버전, 백엔드, GPU, 드라이버, 셰이더팩, 효과 파이프라인 수, 추출 실패, 변형 수, 컴파일 실패를 한 줄로 남김. 인게임 로그로 확인(34차 Vulkan, Lux): 셰이더팩을 불러올 때마다 한 줄씩 나옴(시작 시 0개, 서버 팩 적용 뒤 파이프라인 35개, 변형 114개, 컴파일 실패 0개). 값이 같은 로그의 기존 줄들과 일치 | OpenGL에서는 확인 대기 |
 | 변형 컴파일 실패 걸러내기 | OpenGL(26차)과 Vulkan(27차) 모두 일부러 실패시킨 `sky_disc` 변형만 버리고 셰이더팩이 유지됨(로그). 백엔드 `finishCompilation` 맨 앞에서 확인한다. PoC `breakCompile`로 재현한다 | 실패 뒤 화면(해 주변 원판이 셰이더팩 원본 모습) |
 | 새 uniform 등록(Vulkan 배치) | 미구현. `GameTime`, `ColorModulator`, 안개 값을 쓰는 효과가 서버 팩에 없어 보류 | 필요한 효과가 생길 때 |

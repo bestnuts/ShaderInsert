@@ -24,6 +24,7 @@ import java.util.regex.Pattern;
  *       {@code ftransform()})을 전역 {@code si_in_*} 값으로 바꾸고, 새 {@code main()}에서 효과의 대체 값을 넣는다.
  *       입력 선언 줄은 바꾸지 않는다.</li>
  *   <li>{@code FS_UV}: 셰이더팩이 블록 텍스처를 읽는 호출의 좌표 인자를 {@code si_out_uv}로 바꾼다.</li>
+ *   <li>{@code FS_ALBEDO}, {@code FS_OVERRIDE}: 셰이더팩의 블록 텍스처 읽기를 효과 함수로 감싼다.</li>
  *   <li>{@code FS_DISCARD}와 나머지 효과 코드는 새 {@code main()} 앞부분에서 실행된다.</li>
  * </ul>
  * 게임 클래스에 의존하지 않으므로 단위 테스트로 검증한다. 넣을 수 없으면 {@link InjectionException}을 던지고,
@@ -165,6 +166,16 @@ public final class EffectInjector {
 				header.add("vec4 " + SymbolMapper.ALBEDO_FUNCTION + "(vec4 color);");
 				notes.add("FS_ALBEDO: wrapped " + count[0] + " texture read(s) of " + sampler);
 			}
+		}
+		if (stage.hooks().contains(Hook.FS_OVERRIDE)) {
+			int[] count = {0};
+			code = wrapTextureReads(code, sampler, SymbolMapper.OVERRIDE_FUNCTION, count);
+			if (count[0] == 0) {
+				// 표시된 정점은 색이 흰색으로 바뀌므로, 덮어쓸 자리가 없으면 글자가 흰색으로만 나온다. 변형을 만들지 않는다.
+				throw new InjectionException("FS_OVERRIDE: shaderpack does not read " + sampler);
+			}
+			header.add("vec4 " + SymbolMapper.OVERRIDE_FUNCTION + "(vec4 color);");
+			notes.add("FS_OVERRIDE: wrapped " + count[0] + " texture read(s) of " + sampler);
 		}
 		if (declareSampler && stage.usesAlbedoSampler()) {
 			header.add("uniform sampler2D gtexture;");

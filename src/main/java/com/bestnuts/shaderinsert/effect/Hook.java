@@ -21,5 +21,16 @@ public enum Hook {
 	 * 텍스처를 읽은 뒤 색을 바꾼다(리소스팩 아이템의 애니메이션 효과). 효과 함수 {@code si_shaderinsertAlbedo(vec4)}가 색을 모두 만들고,
 	 * 셰이더팩의 블록 텍스처 읽기를 그 함수로 감싼다. 셰이더팩이 곱하는 정점 색은 버텍스에서 흰색으로 바꾼다.
 	 */
-	FS_ALBEDO
+	FS_ALBEDO,
+	/**
+	 * 리소스팩 버텍스 {@code main()}이 표식 조건에서 일찍 돌아가며 결과를 통째로 정하는 경우(서버 팩 text의 글자 효과, 폭죽 판,
+	 * 대체 글자 숨김). 리소스팩 버텍스 {@code main()} 전체를 함수로 옮겨 셰이더팩 {@code main()} 앞에서 실행하고, 일찍 돌아간 정점에
+	 * 덮어쓰기 표시(flat varying)를 남긴다. 클립 좌표는 {@link #VS_CLIP}과 같은 방식으로 덮어쓰고, 표시된 정점의 색은 흰색으로 둔다.
+	 */
+	VS_OVERRIDE,
+	/**
+	 * {@link #VS_OVERRIDE}로 표시된 픽셀은 리소스팩 프래그먼트 {@code main()} 전체를 실행한 색을 셰이더팩 albedo로 쓴다.
+	 * 셰이더팩의 블록 텍스처 읽기를 {@code si_shaderinsertOverrideAlbedo(vec4)}로 감싼다. 조명과 안개는 셰이더팩이 한다.
+	 */
+	FS_OVERRIDE
 }

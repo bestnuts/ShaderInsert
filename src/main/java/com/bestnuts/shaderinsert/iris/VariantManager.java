@@ -273,8 +273,8 @@ public final class VariantManager {
 		SymbolMapper.Mapped mapped = SymbolMapper.map(outcome.effects(), samplers.vertex(), samplers.fragment(), shadow,
 			zeroToOne);
 		if (!mapped.ok() && !shadow && outcome.effects().withoutClip() != null) {
-			// 클립 효과를 매핑할 수 없으면 그것만 빼고 나머지 효과를 넣는다.
-			ShaderInsertClient.LOGGER.warn("[{}] clip effect uses unsupported symbols {}; injecting the rest", id,
+			// 클립 효과나 통째 덮어쓰기를 매핑할 수 없으면 그것만 빼고 나머지 효과를 넣는다.
+			ShaderInsertClient.LOGGER.warn("[{}] clip or override effect uses unsupported symbols {}; injecting the rest", id,
 				mapped.unsupported());
 			mapped = SymbolMapper.map(outcome.effects().withoutClip(), samplers.vertex(), samplers.fragment(), false,
 				zeroToOne);

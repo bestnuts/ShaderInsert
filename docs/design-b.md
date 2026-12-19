@@ -94,6 +94,8 @@
 | `FS_EMISSIVE` | 바닐라 `EMISSIVE` 또는 lightmap 무시 효과 | lightmap 좌표 입력을 최대값으로 바꾼다(대부분 팩에서 발광으로 동작) |
 | `FS_UV` | 텍스처를 읽기 **전에** 좌표를 다시 계산 (팔다리 UV 재배치, 아틀라스 오프셋 등) | 셰이더팩의 `gtexture` 샘플 호출 좌표 인자를 `si_uv(…)`로 감싼다. 계산에 쓰는 varying은 `VS_VARYING`으로 함께 넘긴다 |
 | `VS_CLIP` | 리소스팩이 `gl_Position`을 clip 공간에서 직접 정한다 (화면 가장자리 waypoint 마커, 스카이박스 등) | 효과 클립 좌표를 `si_clip`에 담고, 셰이더팩 `main()` 뒤에서 바닐라 기본 식(`si_clipDefault`)과 다를 때만 셰이더팩 깊이 규약으로 바꿔 `gl_Position`을 덮어쓴다. 그림자 패스에는 넣지 않는다. 아래 `VS_CLIP` 규칙 |
+| `VS_OVERRIDE` | 리소스팩 버텍스 `main()`이 표식 조건에서 일찍 돌아가며 결과를 통째로 정한다 (서버 팩 text의 글자 효과 쿼드 확장, 폭죽 판, 대체 글자 숨김) | 리소스팩 버텍스 `main()` 전체를 함수로 옮겨 셰이더팩 `main()` 앞에서 실행하고, `return;`마다 덮어쓰기 표시(`flat` varying)를 켠다. 클립 좌표는 `VS_CLIP`과 같이 덮어쓰고, 표시된 정점의 색은 흰색으로 바꾼다. 아래 통째 덮어쓰기 규칙 |
+| `FS_OVERRIDE` | `VS_OVERRIDE`로 표시된 픽셀의 색을 리소스팩 프래그먼트가 통째로 정한다 | 리소스팩 프래그먼트 `main()` 전체를 함수로 옮기고, 셰이더팩의 블록 텍스처 읽기를 `si_shaderinsertOverrideAlbedo(...)`로 감싸 표시된 픽셀만 그 결과로 바꾼다 |
 
 - **`VS_CLIP` 규칙**:
   - 분류: 리소스팩 `main()` 최상위에서 `gl_Position`을 쓰는 새 문장이 `gl_Position = 식;` 하나뿐이고, 바닐라도 `gl_Position = 식;` 하나일 때만
@@ -133,7 +135,24 @@
   `GameTime`은 `fract(frameTimeCounter / 1200.0)`(바닐라와 같은 주기, 3600초 순환에서도 이어짐), `ColorModulator`는 `vec4(1.0)`으로 근사한다.
   구조체 필드 선언 이름은 의존성 계산에서 읽는 이름으로 보지 않는다(같은 이름의 varying과 헷갈리지 않게).
 - **색을 통째로 바꾸고 바로 return하는 FS 코드**는 디퍼드 셰이더팩에서 그대로 옮길 수 없다(다른 출력 버퍼를 쓰지 않게 된다).
-  `FS_ALBEDO`로 색만 바꾸고 셰이더팩 본문은 계속 실행하는 방식으로만 다루며, 자동 분류하지 않고 매니페스트로만 허용한다.
+  `FS_ALBEDO`나 `FS_OVERRIDE`로 색만 바꾸고 셰이더팩 본문은 계속 실행하는 방식으로만 다룬다.
+- **통째 덮어쓰기 규칙** (`VS_OVERRIDE`, `FS_OVERRIDE`):
+  - 분류: 리소스팩 버텍스 `main()` 최상위에 일찍 돌아가는 문장이 있고(비운 GUI 분기 제외), 보통 분석이 프래그먼트 hook을 찾지 못했을 때 고른다.
+    지금은 서버 팩 `text` 계열만 해당한다. 보통 분석 결과는 `withoutClip`으로 남겨 그림자 패스와 매핑 실패 때 쓴다.
+  - 옮기는 코드: 버텍스와 프래그먼트 `main()` 본문 전체와, 거기서 (부르는 함수를 거쳐) 쓰는 전역 함수, 상수, 구조체, 원형이다.
+    리소스팩 출력은 일반 전역 변수로 선언하고, 프래그먼트가 읽는 것만 location으로 짝지어 `si_` varying으로 넘긴다.
+    짝이 없는 프래그먼트 입력이 있거나 프래그먼트의 `vec4` 색 출력이 하나로 정해지지 않으면 옮기지 않는다.
+  - 정사영 검사가 AND 항으로 들어간 식(`bool live = ProjMat[2][3] == 0.0 && f();`)은 옮기기 전에 `false`로 바꾼다. GUI 전용 계산을 옮기지 않는다.
+  - 셰이더팩이 대신하는 바닐라 계산은 지운다. `sample_lightmap(Sampler2, UV2)`는 `vec4(1.0)`, `apply_fog(색, ...)`은 `(색)`으로 바꾼다.
+    조명과 안개는 셰이더팩이 하고, 안개 거리 varying과 라이트맵 입력을 넘기지 않아도 된다.
+  - 버텍스: 새 `main()`이 표시를 0으로 두고 옮긴 함수를 부른다. 함수 안의 `return;`은 표시를 1로 켜고 돌아간다. `gl_Position` 쓰기는
+    `VS_CLIP`처럼 `si_clip`으로 받아, 셰이더팩 `main()` 뒤에서 바닐라 기본 식과 다를 때만 덮어쓴다(쿼드 확장, 숨김, 화면 고정 판).
+    셰이더팩이 읽는 정점 색은 표시가 켜진 정점만 흰색으로 바꾼다.
+  - 프래그먼트: 감싼 함수는 표시가 꺼진 픽셀에 셰이더팩 텍스처 값을 그대로 돌려준다. 켜진 픽셀에서는 옮긴 프래그먼트 함수를 한 번만 실행해
+    리소스팩 색 출력을 돌려준다. 리소스팩의 `discard`는 그대로 동작한다. 셰이더팩이 블록 텍스처를 읽지 않으면 변형을 만들지 않는다.
+  - 한계: 덮어쓴 클립 좌표에는 셰이더팩의 TAA 지터가 없다. 리소스팩 varying이 셰이더팩 varying에 더해지므로(서버 팩 world 글자 21개,
+    see-through 25개) 기기의 varying 한도를 넘으면 그 변형은 컴파일 실패로 걸러지고 Iris 원본을 쓴다. 색은 셰이더팩 조명을 거치므로
+    밤이나 그늘에서 바닐라보다 어둡게 보일 수 있다.
 
 #### 3.2.1 실제 사례: HyperFarm 서버 팩 `entity.vsh/fsh` (2026-12-17 분석)
 ModelEngine 아바타 렌더링. include를 펼치면 바닐라 199/409줄이 596/1066줄이 된다.
@@ -209,14 +228,15 @@ ModelEngine 아바타 렌더링. include를 펼치면 바닐라 199/409줄이 59
 | `TextureMat` | `gl_TextureMatrix[0]` | 두 경로 모두 `iris_transforms.TextureMat`으로 바꾼다 |
 | `ScreenSize` | `vec2(viewWidth, viewHeight)` | Iris 기본 uniform. 셰이더팩에 선언이 없으면 주입기가 선언한다 |
 | `Sampler0` | 셰이더팩 그 단계의 블록 텍스처 이름(`gtexture`, `texture`, `tex`) | 없으면 주입기가 `gtexture`로 선언한다 |
+| `FogColor`, `Fog*Start`, `Fog*End` 등 안개 값 | `vec4(0.0)`, `0.0` | 안개는 셰이더팩이 한다. 안개 색의 알파가 0이면 바닐라 `apply_fog`는 색을 바꾸지 않는다 |
 
 - **Iris 내부 이름은 쓸 수 없다.** Iris `TransformPatcher`는 셰이더팩 원문에 `iris_`로 시작하는 이름, `irisMain`, `moj_import`가 있으면
   `unsupported internal shader reference`로 컴파일을 거부한다(STATUS 14차). 그래서 Iris가 자기 UBO 블록 멤버로 바꾸는 compat 이름만 쓴다.
   주입기는 주입 코드에 이 이름이 있으면 변형을 만들지 않는다.
 - `GameTime`, `ColorModulator`, 안개 값은 Iris 내부 블록에는 있지만 같은 의미의 공개 이름이 없다. `GameTime`과 `ColorModulator`는
   item 애니메이션 효과(`FS_ALBEDO`)에 필요해서 근사 식(`fract(frameTimeCounter / 1200.0)`, `vec4(1.0)`)으로 바꾼다. uniform 등록은 하지 않는다.
-- 아직 표에 없는 것: 안개, `UV1`, `UV2`,
-  `Sampler1`, `Sampler2`, `Light0_Direction` 등. 이런 심볼을 쓰는 효과는 미지원(`unsupported`)으로 남기고 주입하지 않는다.
+- 아직 표에 없는 것: `UV1`, `UV2`,
+  `Sampler1`, `Sampler2`, `Light0_Direction` 등(통째 덮어쓰기는 라이트맵 읽기를 흰색으로 바꿔 쓰지 않는다). 이런 심볼을 쓰는 효과는 미지원(`unsupported`)으로 남기고 주입하지 않는다.
 - 효과가 선언한 이름(전역 함수, 상수, 구조체, 함수 매개변수, `main()` 지역 변수)과 varying은 `si_` 접두사를 붙인다. 멤버 접근(`.name`)은 바꾸지 않는다.
   효과가 선언한 변수와 매개변수 이름은 호출 자리(`name(`)에서는 바꾸지 않는다(매개변수 `textureSize`가 내장 함수 호출을 바꾸지 않게).
   구조체 필드 이름이 바꾸는 이름과 같으면 미지원으로 남긴다.
@@ -249,6 +269,7 @@ ModelEngine 아바타 렌더링. include를 펼치면 바닐라 199/409줄이 59
   셰이더팩 `main()`을 `si_packMain()`으로 바꾸고, 끝에 효과 전역, `si_` varying, 새 `main()`을 붙인다.
   새 `main()`은 효과 코드(prologue)를 먼저 실행하고 대체 값을 넣은 뒤 `si_packMain()`을 부른다.
   - `FS_ALBEDO`: 블록 텍스처 이름을 첫 인자로 받는 텍스처 읽기 호출 전체를 `si_shaderinsertAlbedo(...)`로 감싼다.
+    `FS_OVERRIDE`도 같은 방식으로 `si_shaderinsertOverrideAlbedo(...)`로 감싼다.
     Iris는 sampler `texture`를 `gtexture`로 바꿀 때 함수 호출 이름은 건너뛰므로 효과 안의 `texture(texture, uv)`도 그대로 동작한다.
   - `VS_INPUT`: 셰이더팩 코드의 `gl_Vertex`, `vaPosition`, `gl_MultiTexCoord0`, `vaUV0`, `gl_Color`, `vaColor`를 전역 `si_in_*`로 바꾸고(입력 선언 줄은 그대로),
     `ftransform()`은 `(gl_ModelViewProjectionMatrix * si_in_Vertex)`로 풀어 쓴다. Iris가 `ftransform()`을 `gl_Vertex`로 정의하기 때문이다.

@@ -93,21 +93,32 @@ public final class SymbolMapper {
 	/**
 	 * 바닐라 UBO 멤버에 대응하는 셰이더팩 쪽 이름. Iris는 셰이더팩 원문의 {@code iris_} 이름 참조를 거부하므로
 	 * (TransformPatcher internalPrefixes) Iris가 직접 넣는 블록 멤버({@code iris_ProjMat} 등)는 쓸 수 없고,
-	 * Iris가 compat와 core 경로 모두에서 그 멤버로 바꾸는 이름을 쓴다. 안개 값은 공개 이름이 없어 표에 없다. GameTime과 ColorModulator는 근사 식으로 바꾼다.
+	 * Iris가 compat와 core 경로 모두에서 그 멤버로 바꾸는 이름을 쓴다. GameTime과 ColorModulator는 근사 식으로, 안개 값은 안개를 끄는 값으로 바꾼다.
 	 */
-	private static final Map<String, String> UNIFORMS = Map.of(
+	private static final Map<String, String> UNIFORMS = Map.ofEntries(
 		// Iris는 reversed depth를 되돌린 값을 준다. x, y, w 성분(원근 여부, 화면 비율)은 바닐라와 같고 깊이 성분만 다르다.
-		"ProjMat", "gl_ProjectionMatrix",
-		"ModelViewMat", "gl_ModelViewMatrix",
-		"TextureMat", "gl_TextureMatrix[0]",
-		"ScreenSize", "vec2(viewWidth, viewHeight)",
+		Map.entry("ProjMat", "gl_ProjectionMatrix"),
+		Map.entry("ModelViewMat", "gl_ModelViewMatrix"),
+		Map.entry("TextureMat", "gl_TextureMatrix[0]"),
+		Map.entry("ScreenSize", "vec2(viewWidth, viewHeight)"),
 		// 바닐라 GameTime은 24000틱(1200초)마다 0에서 1로 돈다. frameTimeCounter는 3600초마다 0으로 돌아가므로 fract로 이어진다.
-		"GameTime", "fract(frameTimeCounter / 1200.0)",
+		Map.entry("GameTime", "fract(frameTimeCounter / 1200.0)"),
 		// 셰이더팩용 공개 이름이 없다. 아이템과 엔티티는 대부분 흰색이므로 흰색으로 둔다.
-		"ColorModulator", "vec4(1.0)");
+		Map.entry("ColorModulator", "vec4(1.0)"),
+		// 안개는 셰이더팩이 한다. 안개 색의 알파를 0으로 두면 바닐라 apply_fog는 색을 바꾸지 않는다.
+		Map.entry("FogColor", "vec4(0.0)"),
+		Map.entry("FogEnvironmentalStart", "0.0"),
+		Map.entry("FogEnvironmentalEnd", "0.0"),
+		Map.entry("FogRenderDistanceStart", "0.0"),
+		Map.entry("FogRenderDistanceEnd", "0.0"),
+		Map.entry("FogSkyEnd", "0.0"),
+		Map.entry("FogCloudsEnd", "0.0"));
 
 	/** 셰이더팩 블록 텍스처 읽기를 감싸는 효과 함수의 매핑된 이름({@link Hook#FS_ALBEDO}) */
 	public static final String ALBEDO_FUNCTION = PREFIX + EffectExtractor.ALBEDO;
+
+	/** 셰이더팩 블록 텍스처 읽기를 감싸는 덮어쓰기 함수의 매핑된 이름({@link Hook#FS_OVERRIDE}) */
+	public static final String OVERRIDE_FUNCTION = PREFIX + EffectExtractor.OVERRIDE_ALBEDO;
 
 	/** 바닐라 심볼을 셰이더팩 쪽 이름으로 바꿀 수 있는지 */
 	public static boolean isMapped(String name, boolean vertex) {
