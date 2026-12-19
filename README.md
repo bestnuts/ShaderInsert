@@ -48,7 +48,9 @@ AMD, Intel, 내장 그래픽, macOS는 아직 확인하지 않았습니다. 효�
 
 ## 로그 읽기
 
-로그는 `.minecraft/logs/latest.log`에 있습니다. 셰이더팩을 켤 때마다 아래 줄이 한 번 남습니다.
+로그는 `.minecraft/logs/latest.log`에 있습니다. 셰이더팩을 불러올 때마다 아래 줄이 하나씩 남습니다.
+게임 시작, 셰이더팩 변경, 리소스팩 변경(서버 팩을 받을 때 포함) 때마다 다시 불러오므로 여러 줄이 있을 수 있고,
+문제가 보인 시점에 가장 가까운 마지막 줄을 보면 됩니다.
 
 ```text
 [report] ShaderInsert 0.1.0-poc | Minecraft 26.4 | Iris 1.12.4+26.4-fabric | backend Vulkan | GPU ... | driver ... | shaderpack ... | resource pack pipelines 35 | extraction failures 0 | variants 114 | compile failures 0
