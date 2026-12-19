@@ -17,6 +17,7 @@ import com.bestnuts.shaderinsert.resource.ResourceScanner;
 import com.bestnuts.shaderinsert.resource.ShaderScanResult;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.systems.RenderSystem;
+import net.fabricmc.loader.api.FabricLoader;
 import net.irisshaders.iris.Iris;
 import net.irisshaders.iris.opengl.GlRenderBackend;
 import net.irisshaders.iris.opengl.GlShaderBindings;
@@ -62,6 +63,15 @@ public final class VariantManager {
 	private static final Map<IrisRenderingPipeline, ShaderScanResult> BUILT_WITH = new IdentityHashMap<>();
 	/** 변형이 하나라도 있는 파이프라인. 드로우마다 불리는 {@link #hasVariants}가 맵 조회 없이 걸러내도록 따로 둔다 */
 	private static final Set<RenderPipeline> WITH_VARIANTS = Collections.newSetFromMap(new IdentityHashMap<>());
+
+	/** 셰이더팩을 불러온 뒤 첫 컴파일 확인에서 한 줄 요약으로 남길 값. 남긴 뒤에는 비운다. */
+	private record Summary(int resourcePackPipelines, int extractionFailures, int variants) {
+	}
+
+	@Nullable
+	private static Summary pendingSummary;
+	private static int lastResourcePackPipelines;
+	private static int lastExtractionFailures;
 
 	/** replay 중에는 기록 mixin이 다시 불려도 레시피(원본 소스)를 덮어쓰지 않는다. */
 	private static boolean replaying;
@@ -122,6 +132,7 @@ public final class VariantManager {
 		ShaderInsertClient.LOGGER.info("Built {} variant(s) for {} pipeline(s) of the shaderpack pipeline, {} compiled program(s) ({} ms)",
 			variants.size(), variants.keySet().stream().map(VariantKey::pipeline).distinct().count(),
 			distinct(variants.values()).size(), (System.nanoTime() - start) / 1_000_000);
+		pendingSummary = new Summary(lastResourcePackPipelines, lastExtractionFailures, variants.size());
 	}
 
 	/**
@@ -172,6 +183,8 @@ public final class VariantManager {
 		}
 		ShaderInsertClient.LOGGER.info("[effects] {} of {} shaderpack pipeline(s) use resource pack shaders, {} failed ({} ms)",
 			resolved, pipelines.size(), failed, (System.nanoTime() - start) / 1_000_000);
+		lastResourcePackPipelines = resolved;
+		lastExtractionFailures = failed;
 		return withEffects;
 	}
 
@@ -337,10 +350,43 @@ public final class VariantManager {
 	 * 그때는 파이프라인 생성 중이라 Iris 현재 파이프라인이 아직 없으므로 살아 있는 모든 변형을 본다.
 	 */
 	public static void dropFailedCompiles(Object renderBackend) {
+		int compileFailures = checkCompiles(renderBackend);
+		Summary summary = pendingSummary;
+		if (summary != null) {
+			pendingSummary = null;
+			logSummary(summary, compileFailures);
+		}
+	}
+
+	/**
+	 * 문제 보고에 붙일 한 줄 요약. 사용자가 이 줄만 복사해도 환경과 결과를 알 수 있게 한다.
+	 * 실패해도 렌더링에 영향을 주지 않도록 예외는 삼킨다.
+	 */
+	private static void logSummary(Summary summary, int compileFailures) {
+		try {
+			var device = RenderSystem.getDevice().getDeviceInfo();
+			ShaderInsertClient.LOGGER.info("[report] ShaderInsert {} | Minecraft {} | Iris {} | backend {} | GPU {} ({}) | driver {}"
+					+ " | shaderpack {} | resource pack pipelines {} | extraction failures {} | variants {} | compile failures {}",
+				modVersion("shaderinsert"), modVersion("minecraft"), modVersion("iris"), device.backendName(), device.name(),
+				device.vendorName(), device.driverInfo(), Iris.getCurrentPackName(), summary.resourcePackPipelines(),
+				summary.extractionFailures(), summary.variants(), compileFailures);
+		} catch (Throwable t) {
+			ShaderInsertClient.LOGGER.warn("Could not write the report summary", t);
+		}
+	}
+
+	private static String modVersion(String id) {
+		return FabricLoader.getInstance().getModContainer(id)
+			.map(mod -> mod.getMetadata().getVersion().getFriendlyString())
+			.orElse("unknown");
+	}
+
+	/** 실패한 변형 컴파일을 걸러내고 실패한 변형 수를 돌려준다. */
+	private static int checkCompiles(Object renderBackend) {
 		Set<String> names = new HashSet<>();
 		VARIANTS.values().forEach(variants -> variants.values().forEach(shader -> names.add(shader.getName())));
 		if (names.isEmpty()) {
-			return;
+			return 0;
 		}
 		// 변형 이름 -> 컴파일러 메시지. 한 변형에 실패한 작업이 여럿이어도 한 줄만 남긴다.
 		Map<String, String> failures = new LinkedHashMap<>();
@@ -390,7 +436,7 @@ public final class VariantManager {
 		ShaderInsertClient.LOGGER.info("Checked {} compile(s) before Iris finishes compilation; {} variant(s) failed", checked,
 			failures.size());
 		if (failures.isEmpty()) {
-			return;
+			return 0;
 		}
 		Set<String> failedNames = failures.keySet();
 		Set<ExtendedShader> failed = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -410,6 +456,7 @@ public final class VariantManager {
 			}
 		}
 		refreshTargets();
+		return failures.size();
 	}
 
 	private static void forEachVariant(IrisRenderingPipeline iris, String step,
