@@ -78,6 +78,13 @@ tasks.processResources {
     filesMatching("fabric.mod.json") { expand(props) }
 }
 
+// LGPL-3.0은 GPL-3.0에 덧붙는 조건이므로 두 원문을 jar에 함께 넣는다.
+tasks.jar {
+    from(files("COPYING", "COPYING.LESSER")) {
+        rename { "${it}_${project.base.archivesName.get()}" }
+    }
+}
+
 
 // Minecraft에 --graphicsBackend를 넘긴다. Iris는 run/options.txt의 preferredGraphicsBackend를 읽으므로 그 값도 맞춘다.
 val graphicsBackend = providers.gradleProperty("shaderinsert.graphics").orNull

@@ -84,3 +84,9 @@ AMD, Intel, 내장 그래픽, macOS는 아직 확인하지 않았습니다. 효�
 .\gradlew.bat build
 .\gradlew.bat runClient
 ```
+
+## 라이선스
+
+[GNU Lesser General Public License v3.0](COPYING.LESSER)(LGPL-3.0-only)을 따릅니다.
+LGPL-3.0은 [GNU General Public License v3.0](COPYING)에 추가 허가를 덧붙인 라이선스이므로 두 원문을 함께 둡니다.
+이 모드를 모드팩에 넣거나 다른 모드에서 연동하는 것은 자유롭고, 이 모드 자체를 고쳐서 배포하면 고친 소스를 같은 라이선스로 공개해야 합니다.
