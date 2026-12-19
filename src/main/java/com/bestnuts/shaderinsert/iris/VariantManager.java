@@ -355,7 +355,40 @@ public final class VariantManager {
 		if (summary != null) {
 			pendingSummary = null;
 			logSummary(summary, compileFailures);
+			logMemory();
 		}
+	}
+
+	/**
+	 * 셰이더팩을 불러올 때마다 메모리 사용량을 한 줄로 남긴다. 다시 불러올 때마다 값이 계속 늘면 누수를 의심할 수 있게,
+	 * 아직 들고 있는 셰이더팩 파이프라인 수와 변형 프로그램 수도 함께 남긴다.
+	 * 프로세스 commit은 Windows에서 private bytes이고, 다른 운영체제에서는 가상 메모리 크기라 그대로 비교하지 않는다.
+	 */
+	private static void logMemory() {
+		try {
+			Runtime runtime = Runtime.getRuntime();
+			long heapUsed = runtime.totalMemory() - runtime.freeMemory();
+			String process = "unknown";
+			String physical = "unknown";
+			if (java.lang.management.ManagementFactory.getOperatingSystemMXBean()
+				instanceof com.sun.management.OperatingSystemMXBean os) {
+				process = mib(os.getCommittedVirtualMemorySize()) + " MiB";
+				physical = mib(os.getFreeMemorySize()) + " of " + mib(os.getTotalMemorySize()) + " MiB free";
+			}
+			int programs = 0;
+			for (Map<VariantKey, ExtendedShader> variants : VARIANTS.values()) {
+				programs += distinct(variants.values()).size();
+			}
+			ShaderInsertClient.LOGGER.info("[memory] heap {} / {} MiB (max {}) | process commit {} | system {}"
+					+ " | shaderpack pipelines held {} | variant programs held {}",
+				mib(heapUsed), mib(runtime.totalMemory()), mib(runtime.maxMemory()), process, physical, VARIANTS.size(), programs);
+		} catch (Throwable t) {
+			ShaderInsertClient.LOGGER.warn("Could not write the memory summary", t);
+		}
+	}
+
+	private static long mib(long bytes) {
+		return bytes / (1024 * 1024);
 	}
 
 	/**
